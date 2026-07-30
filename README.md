@@ -36,7 +36,7 @@ Fluxo completo entregue e publicado (`v1.0.0`):
 | 2 | Clima (Open-Meteo) + preços (IPEADATA) + 3 indicadores + CI | `v0.3.0` |
 | 3 | Servidor MCP (5 ferramentas tipadas) + RAG nos metadados | `v0.4.0` |
 | 4 | Documentação, modelo de ameaças e publicação | `v1.0.0` |
-| 5 (opcional) | Deploy público do MCP (Neon + Render), endurecido (SecDevOps + FinOps) | `v1.1.0` |
+| 5 (opcional) | Deploy público do MCP (VM Always Free da OCI), endurecido (SecDevOps + FinOps) | `v1.1.0` |
 
 Verificado end-to-end: **497 municípios × 4 culturas × 11 anos = 21.868 fatos** de produção; a seca
 2021/22 aparece nos dados (rendimento da soja em Cruz Alta cai a 1.337 kg/ha); as 5 ferramentas MCP

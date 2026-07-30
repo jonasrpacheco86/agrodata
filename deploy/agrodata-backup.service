@@ -1,0 +1,12 @@
+[Unit]
+Description=Dump do DW do AgroData
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/agrodata/backup-pg.sh
+# O script lê as senhas do mesmo arquivo que o compose usa; não há segredo duplicado em unit file
+# (que é legível por qualquer usuário da VM).
+EnvironmentFile=/opt/agrodata/deploy.env
+User=ubuntu

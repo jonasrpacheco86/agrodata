@@ -154,18 +154,29 @@ def receita_por_hectare(municipio: str, cultura: str, ano: int) -> list[dict]:
     )
 
 
+def _carrega_embedder():
+    """Devolve o modelo de embeddings, carregando na primeira chamada.
+
+    O import é tardio de propósito: `fastembed` puxa o onnxruntime e ~750 MB de processo, e o modo
+    stdio (Claude Desktop) não deve pagar isso para usar as outras quatro tools. No modo `http`
+    quem paga é o start, não o primeiro cliente — ver `_run`.
+    """
+    global _embedder
+    if _embedder is None:
+        from fastembed import TextEmbedding
+
+        log.info("carregando o modelo de embeddings (%s)", MODELO)
+        _embedder = TextEmbedding(model_name=MODELO)
+    return _embedder
+
+
 @mcp.tool()
 def busca_metadados(pergunta: str) -> list[dict]:
     """Busca semântica no dicionário de dados do AgroData: dada uma pergunta em linguagem natural,
     retorna quais objetos/tools respondem (com descrição e relevância). NÃO retorna dado bruto —
     serve para descobrir qual ferramenta usar (RAG só nos metadados, ADR-007)."""
-    global _embedder
     log.info("busca_metadados pergunta=%r", pergunta)
-    if _embedder is None:
-        from fastembed import TextEmbedding
-
-        _embedder = TextEmbedding(model_name=MODELO)
-    emb = next(iter(_embedder.embed([pergunta])))
+    emb = next(iter(_carrega_embedder().embed([pergunta])))
     vec = "[" + ",".join(f"{x:.6f}" for x in emb) + "]"
     return _query(
         "SELECT objeto, descricao, "
@@ -283,6 +294,20 @@ def _run() -> None:
                 if not _aceita_autenticado():
                     return _limitado(ip, request.url.path, "global")
                 return await call_next(request)
+
+        # Carregar o modelo **antes** de abrir a porta, e não na primeira chamada de
+        # `busca_metadados`. Dois motivos, e o segundo não é óbvio:
+        #
+        # 1. Latência: a carga leva segundos. Deixá-la para a primeira pergunta faz a ferramenta
+        #    de vitrine parecer travada justamente na demonstração.
+        # 2. Recuperação por ociosidade: a Oracle pode recuperar instância Always Free ociosa por
+        #    7 dias, e um dos critérios é uso de memória abaixo de 20%. Com o modelo residente o
+        #    processo mantém ~750 MB desde o start, em vez de só depois que alguém usa o RAG —
+        #    ver ADR-011. Mitigação, não garantia.
+        #
+        # Custo: a porta demora mais a abrir. Como o Caddy repete a conexão e o compose reinicia o
+        # serviço, isso aparece como alguns segundos a mais no start, não como indisponibilidade.
+        _carrega_embedder()
 
         app = mcp.streamable_http_app()
         app.router.routes.append(Route("/healthz", health))

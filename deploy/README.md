@@ -1,160 +1,187 @@
-# Deploy — demo público leve (Neon + Render)
+# Deploy — demo público na OCI (VM Always Free)
 
-Topologia grátis e sem cartão de crédito: **Postgres na Neon** (com `pgvector`) + **servidor MCP no
-Render** (HTTPS incluso). Metabase e Airflow **não** vão ao ar (Airflow roda local só para carregar os
-dados; o dashboard vira prints). O MCP é exposto com **bearer token** e conecta como `mcp_ro`
-(só-leitura) — ver [ADR-008](../docs/adr/ADR-008-exposicao-publica.md).
+Uma VM Ampere A1 do Always Free da Oracle roda **Postgres (com pgvector) + servidor MCP + Caddy**.
+Só o MCP é exposto, em `https://agrodata.agilit.me`, com bearer token e conexão `mcp_ro`
+(só-leitura) — ver [ADR-008](../docs/adr/ADR-008-exposicao-publica.md) e
+[ADR-011](../docs/adr/ADR-011-deploy-oci.md). Airflow e Metabase **não** vão ao ar: a ingestão roda
+local e escreve por túnel SSH; o dashboard continua como prints no README.
 
 ```
-Local (você)                         Nuvem (grátis)
-DAGs (Airflow) --escreve na Neon-->  Neon Postgres (mart + pgvector)
-index_metadados.py --embeddings-->        ▲ mcp_ro (só-leitura)
-                                          │
-                                     Render: servidor MCP (HTTP + bearer)  <- IA / MCP Inspector
+Local (você)                              VM Ampere A1 (Always Free)
+DAGs (Airflow) ──túnel SSH──────────────▶ Postgres + pgvector  (sem porta pública)
+index_metadados.py ──túnel SSH──────────▶        ▲ mcp_ro (só-leitura)
+                                                 │ rede interna do compose
+Internet ──443──▶ Caddy (TLS automático) ────────┴─▶ servidor MCP (bearer)
 ```
 
-## 1. Neon (Postgres)
-1. Crie um projeto em neon.tech (login GitHub, sem cartão). Postgres 16. **Escolha a região mais
-   próxima da região do serviço no Render** (ex.: ambos em Oregon/us-west ou ambos em Ohio/us-east):
-   banco e aplicação ficam em provedores diferentes (ver [ADR-008](../docs/adr/ADR-008-exposicao-publica.md)),
-   e o salto de rede entre eles é o preço dessa escolha — regiões distantes o transformam em
-   latência visível a cada consulta.
-2. Pegue a **connection string do dono** (`NEON_OWNER_URL`).
-3. Crie papéis e schemas (troque as senhas no arquivo antes):
-   ```bash
-   psql "$NEON_OWNER_URL" -f deploy/neon_roles.sql
-   ```
-4. Crie as tabelas/views (reaproveita os DDL do projeto):
-   ```bash
-   for f in db/init/03-mart-ddl.sql db/init/04-fase2-ddl.sql db/init/05-fase3.sql; do
-     psql "$NEON_OWNER_URL" -f "$f"
-   done
-   ```
+## 1. Provisionar a infraestrutura (Terraform)
 
-## 2. Carregar os dados na Neon (Airflow local → Neon)
-Com a stack local no ar, aponte a conexão do DW para a Neon (papel `airflow_rw`) e rode as DAGs:
 ```bash
-export AIRFLOW_CONN_AGRODATA_DW="postgresql://airflow_rw:<senha>@<host-neon>/<db>?sslmode=require"
+cd deploy/oci
+cp terraform.tfvars.example terraform.tfvars   # preencha; o .tfvars está no .gitignore
+terraform init
+terraform apply
+```
+Anote a saída `ip_publico`.
+
+> **Ampere A1 vive em falta de capacidade.** Se o apply falhar com `Out of host capacity`, não é
+> erro de configuração: tente outra região/AD ou repita mais tarde.
+
+**DNS:** crie um **A record** de `agrodata.agilit.me` para o `ip_publico`. Subdomínio com A record
+direto — nada de CNAME intermediário, que atrapalharia a emissão do certificado. Espere propagar
+(`dig +short agrodata.agilit.me`) **antes** de subir o Caddy: ele pede o certificado no start e o
+Let's Encrypt limita tentativas falhas.
+
+## 2. Publicar a imagem
+
+O CI publica no GHCR, no `main`, **depois** de non-root + smoke + trivy — o artefato que roda é o
+que foi varrido (ADR-009). Pegue a tag do job `imagem-mcp`:
+`ghcr.io/<owner>/agrodata-mcp:<sha>`. Publicar não é promover: a VM só muda de versão quando você
+fixa a tag nova no passo seguinte.
+
+## 3. Subir a aplicação
+
+```bash
+ssh ubuntu@<ip_publico>
+git clone https://github.com/jonasrpacheco86/agrodata.git /opt/agrodata/agrodata
+cd /opt/agrodata/agrodata
+```
+
+Crie `/opt/agrodata/deploy.env` (fora do repositório clonado, para não haver chance de commitá-lo):
+
+```bash
+POSTGRES_USER=agrodata
+POSTGRES_PASSWORD=<forte>
+POSTGRES_DB=agrodata
+AIRFLOW_DB_PASSWORD=<forte>       # papel airflow_rw, usado pela ingestão via túnel
+METABASE_DB_PASSWORD=<forte>      # papel criado e não usado; mantém o db/init idêntico ao local
+MCP_DB_PASSWORD=<forte>           # papel mcp_ro
+MCP_IMAGEM=ghcr.io/<owner>/agrodata-mcp:<sha>
+MCP_DOMINIO=agrodata.agilit.me
+MCP_AUTH_TOKEN=<openssl rand -hex 32>
+```
+Senhas **URL-safe** (sem `@ : / ? #`): elas viram parte de URIs de conexão.
+
+```bash
+docker compose -f deploy/compose.yaml --env-file /opt/agrodata/deploy.env up -d
+docker compose -f deploy/compose.yaml --env-file /opt/agrodata/deploy.env logs -f caddy
+```
+O MCP demora alguns segundos a mais para abrir a porta: ele carrega o modelo de embeddings **antes**
+de escutar, de propósito (ver `_run` em `mcp_server/server.py`).
+
+## 4. Carregar os dados (Airflow local → VM)
+
+A 5432 não está na internet. Abra o túnel e rode as DAGs apontando para ele:
+
+```bash
+ssh -N -L 5432:localhost:5432 ubuntu@<ip_publico>   # deixe rodando em outro terminal
+```
+```bash
+export AIRFLOW_CONN_AGRODATA_DW="postgresql://airflow_rw:<senha>@host.docker.internal:5432/agrodata"
 for d in ibge_sidra_producao clima_openmeteo precos_ipeadata; do
   docker compose exec -T -e AIRFLOW_CONN_AGRODATA_DW="$AIRFLOW_CONN_AGRODATA_DW" airflow \
     airflow dags test $d
 done
-# embeddings do dicionário (RAG):
-MCP_DB_URL="postgresql://airflow_rw:<senha>@<host-neon>/<db>?sslmode=require" \
+MCP_DB_URL="postgresql://airflow_rw:<senha>@localhost:5432/agrodata" \
   python mcp_server/index_metadados.py
 ```
-> Alternativa: `pg_dump` do `mart` local e `psql` restore na Neon.
 
-## 3. Render (servidor MCP)
-1. No Render (login GitHub, sem cartão), **New → Blueprint** apontando para este repo
-   (`deploy/render.yaml`).
-2. Defina os secrets:
-   - `MCP_DB_URL` = connection string da Neon como **`mcp_ro`**, usando o host **direto**
-     (`ep-....<região>.aws.neon.tech`, com `?sslmode=require`) — **não** o `-pooler`. O servidor
-     abre uma conexão por consulta, e o pooler pouparia conexões que neste volume não pesam; em
-     troca, em modo transaction ele descarta parâmetro de sessão e mantém conexões abertas por
-     papel, atravessando o `statement_timeout` e o `CONNECTION LIMIT` (ADR-010). O código funciona
-     nos dois hosts (o timeout vai por `SET LOCAL`), mas o runbook fixa o previsível.
-   - `MCP_AUTH_TOKEN` = um token forte (ex.: `openssl rand -hex 32`).
+## 5. Validar
 
-   **Host aceito em `/mcp`:** nada a fazer no caso normal. A proteção contra DNS rebinding do SDK
-   vem ligada com a lista vazia — aceita só o host de bind — e faria todo acesso ao endpoint
-   responder `421 Invalid Host header`, com `/healthz` em 200 (é rota nossa, fora do middleware do
-   SDK), ou seja: serviço verde no painel e inutilizável. O servidor resolve isso lendo o
-   `RENDER_EXTERNAL_HOSTNAME` que a plataforma injeta, então acerta mesmo que a Render sufixe o
-   nome do serviço. Declare `MCP_ALLOWED_HOSTS` **só** com domínio próprio, listando os dois hosts
-   separados por vírgula (a variável da plataforma conhece apenas o `onrender.com`). Sem nenhuma
-   das duas em modo `http`, o processo não sobe — deliberado: erro no deploy é mais barato que um
-   serviço verde e mudo.
-3. Deploy. O blueprint vem com **`autoDeploy: false`** (ADR-009): push no `main` não publica
-   sozinho — publique pelo painel depois do CI verde. Rollback = redeploy do commit anterior.
-   O health check é `/healthz` (sem auth); o endpoint MCP é `/mcp` (exige bearer).
-4. (Opcional) Domínio: aponte `mcp.agrodata.agilit.me` via **CNAME** para o host `*.onrender.com`.
-
-## 4. Validar
 ```bash
-# copie a URL do painel: o nome pode vir com sufixo (agrodata-mcp-a1b2.onrender.com)
-URL=https://<seu-servico>.onrender.com
-# health (200, sem token):
-curl $URL/healthz
-# sem token (401):
-curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp
-# handshake com token: 200 — e NUNCA 421. Um 421 aqui é a lista de hosts sem o hostname público;
-# note que o /healthz acima responderia 200 do mesmo jeito, então esta é a linha que prova o deploy:
+URL=https://agrodata.agilit.me
+curl -s -o /dev/null -w '%{http_code}\n' $URL/healthz                      # 200, certificado válido
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp                  # 401 (sem token)
+# handshake: 200 — e NUNCA 421. Um 421 aqui é MCP_DOMINIO diferente do Host que chega;
+# repare que o /healthz acima responde 200 de qualquer jeito, então é ESTA linha que prova o deploy:
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" -H 'Content-Type: application/json' \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
+# Host fora da lista: 421
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp \
+  -H 'Host: exemplo.invalido' -H "Authorization: Bearer $MCP_AUTH_TOKEN"   # 421
+# Postgres não existe para a internet:
+nc -zv -w 5 agrodata.agilit.me 5432                                        # recusado/timeout
 ```
-Para exercitar as ferramentas, use o **MCP Inspector** apontando para a URL `/mcp` com o header
-`Authorization: Bearer <MCP_AUTH_TOKEN>` (o conector nativo do Claude Desktop espera OAuth; o bearer é
-mais direto no Inspector — ver ADR-008).
+
+Para exercitar as ferramentas, use o **MCP Inspector** apontando para `$URL/mcp` com o header
+`Authorization: Bearer <MCP_AUTH_TOKEN>` (o conector nativo do Claude Desktop espera OAuth — ADR-008).
+
+## 6. Backup
+
+```bash
+sudo install -m 755 deploy/backup-pg.sh /opt/agrodata/backup-pg.sh
+sudo cp deploy/agrodata-backup.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now agrodata-backup.timer
+sudo systemctl start agrodata-backup.service && journalctl -u agrodata-backup -n 20
+```
+
+**O dump é conveniência, não é o plano de recuperação.** Todo o `mart` é derivado de três fontes
+públicas por DAGs idempotentes, e os embeddings saem do `index_metadados.py`: a recuperação de
+verdade é **reingerir** (passo 4), e ela é testada de graça porque é o mesmo caminho da carga
+inicial. Restaurar:
+
+```bash
+gunzip -c /opt/agrodata/backups/agrodata-<data>.sql.gz | \
+  docker compose -f deploy/compose.yaml --env-file /opt/agrodata/deploy.env exec -T postgres \
+  psql -U agrodata -d agrodata
+```
 
 ## Verificação dos controles
-Prova rápida do que os ADR-009/010 afirmam (roda local, sem depender de Neon/Render):
+
+Prova local, sem depender da OCI (a imagem `agrodata-mcp:test` precisa ser **arm64** para valer
+como prova do que roda na VM — `docker buildx build --platform linux/arm64`):
+
 ```bash
-docker build -f mcp_server/Dockerfile -t agrodata-mcp:test .
 docker run --rm agrodata-mcp:test id -u                    # != 0 (non-root, ADR-009)
+docker run --rm --network none -e MCP_ALLOWED_HOSTS=localhost agrodata-mcp:test \
+  python mcp_server/smoke_import.py                        # importa com o SDK real, 5 tools
 docker run --rm --network none agrodata-mcp:test python -c \
   "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')"
-# sem rede e sem erro = o modelo está no cache da imagem, não é baixado no cold start
-
-# o módulo carrega com o SDK real e entrega as 5 tools (o que os testes com stub não provam):
-docker run --rm --network none -e MCP_ALLOWED_HOSTS=localhost agrodata-mcp:test \
-  python mcp_server/smoke_import.py
-# a imagem já traz MCP_TRANSPORT=http; sem host nenhum ela falha no start de propósito:
+# sem rede e sem erro = o modelo está no cache da imagem, não é baixado no start
 docker run --rm -e MCP_AUTH_TOKEN=teste123 agrodata-mcp:test || echo "^ esperado: exige a lista de hosts"
 
 docker run -d --rm --name mcp-test -p 8123:8000 -e MCP_ALLOWED_HOSTS='localhost:*' \
   -e MCP_AUTH_TOKEN=teste123 -e MCP_DB_URL="postgresql://mcp_ro:...@127.0.0.1/agrodata" agrodata-mcp:test
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8123/healthz          # 200 (sem token)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp      # 401
-# Host fora da lista: 421 — e repare que o /healthz acima continua 200, que é justamente por que
-# um health check verde não prova o deploy (o teste contra `localhost` sozinho não pega isto):
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
-  -H 'Host: exemplo.invalido' -H 'Authorization: Bearer teste123'               # 421
-# Host da lista, handshake completo: 200
-curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
-  -H 'Authorization: Bearer teste123' -H 'Content-Type: application/json' \
-  -H 'Accept: application/json, text/event-stream' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 # header não-ASCII: 401 também, nunca 500 (o bearer é comparado em bytes)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
   -H "$(printf 'Authorization: Bearer \xff')"                                   # 401
+# Host fora da lista: 421 — e o /healthz acima continua 200, que é por que health check verde
+# não prova deploy (testar só contra localhost não pega esta falha):
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
+  -H 'Host: exemplo.invalido' -H 'Authorization: Bearer teste123'               # 421
 # teto por IP (30/min) barra a enxurrada anônima; o 429 não realimenta a janela:
 for i in $(seq 1 40); do curl -s -o /dev/null -w '%{http_code} ' \
   -X POST http://localhost:8123/mcp; done                                       # 401×30, depois 429
-# e o teto global é só do tráfego autenticado — depois da rajada acima, quem tem token é atendido:
+# e o teto global é só do tráfego autenticado — depois da rajada, quem tem token é atendido:
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
   -H 'Authorization: Bearer teste123' -H 'X-Forwarded-For: 203.0.113.9'         # != 429
 docker stop mcp-test
 ```
-O job `imagem-mcp` do CI repete a prova de non-root e varre a imagem com `trivy` a cada PR; o job
-`testes-borda` (`mcp_server/test_borda.py`) verifica os invariantes do rate limit e do bearer a
-cada push, sem precisar subir o container.
+O job `imagem-mcp` do CI repete non-root, smoke e trivy **em runner arm64** a cada PR; o job
+`testes-borda` verifica os invariantes do rate limit e do bearer a cada push, com stubs.
 
 ## Rotação de segredos
-São três, e nenhuma rotação exige janela de manutenção:
 
 | Segredo | Como trocar | Impacto |
 |---|---|---|
-| `MCP_AUTH_TOKEN` | gerar novo (`openssl rand -hex 32`), atualizar no painel do Render, redeployar | quem usava o token antigo passa a receber 401 |
-| senha de `mcp_ro` | `ALTER ROLE mcp_ro PASSWORD '...';` na Neon → atualizar `MCP_DB_URL` no Render → redeploy | segundos de erro de conexão no MCP |
-| senha de `airflow_rw` | `ALTER ROLE airflow_rw PASSWORD '...';` → atualizar `AIRFLOW_CONN_AGRODATA_DW` local | nenhum (a ingestão é sob demanda) |
+| `MCP_AUTH_TOKEN` | gerar novo, atualizar `deploy.env`, `docker compose up -d mcp` | quem usava o antigo passa a receber 401 |
+| senha de `mcp_ro` | `ALTER ROLE mcp_ro PASSWORD '...'` → atualizar `deploy.env` → subir o mcp | segundos de erro de conexão |
+| senha de `airflow_rw` | `ALTER ROLE airflow_rw PASSWORD '...'` → atualizar a connection local | nenhum (a ingestão é sob demanda) |
+| chave SSH | `terraform apply` com a nova `ssh_public_key` | recria a VM — o IP reservado permanece |
 
 Nenhum deles aparece em log ou em arquivo versionado (ADR-001).
 
-## Notas e guardrails de custo (ADR-010)
-- Render free **hiberna após ~15 min** ociosa → primeiro acesso tem cold start (~30–60 s). É esperado
-  — a hibernação é o que zera o custo ocioso, não um defeito a contornar. **Mas ela depende de
-  ninguém bater na URL**: `/healthz` é público e um crawler pingando de minuto em minuto mantém a
-  instância acordada 24/7. Nada no processo evita isso (quando o código roda, já acordou) — por
-  isso `/healthz` fica fora dos tetos, e a mitigação é não divulgar a URL fora do demo e olhar as
-  horas-instância no painel.
-- Neon free pode **pausar** o projeto após inatividade → primeira query "acorda" o banco. Por isso
-  `/healthz` responde estático: se consultasse o banco, o health check do Render acordaria a Neon
-  para sempre, queimando cota com o demo parado.
-- Tetos ativos: 30 req/min **por IP antes da auth** e 120 req/min **globais sobre o tráfego
-  autenticado** (429 com `Retry-After`), `statement_timeout` de 15 s (por transação e como default
-  do papel), `CONNECTION LIMIT 20` no `mcp_ro`, `LIMIT 500` por ferramenta.
-- Só o MCP fica público (bearer, só-leitura). Nada de Postgres/Airflow expostos.
+## O que muda por ser uma VM (e não uma PaaS)
+
+- **Patch do SO é nosso.** O cloud-init liga `unattended-upgrades` para as atualizações de
+  segurança; reinícios de kernel continuam manuais (`sudo reboot`, o compose sobe sozinho).
+- **A instância pode ser recuperada.** A Oracle pode terminar instância Always Free ociosa por 7
+  dias seguidos quando CPU, rede **e** memória ficam abaixo de 20% ao mesmo tempo. O sizing em
+  4 GB e o modelo residente atacam o critério de memória, mas não há garantia — se acontecer,
+  `terraform apply` recria e o **IP reservado** mantém o DNS válido. Depois, passos 3 e 4.
+- **Nada hiberna.** Não há cold start como no free tier de PaaS; em compensação a VM está sempre
+  de pé e sempre sendo alvo — daí SSH restrito por faixa e só 80/443 abertos.
