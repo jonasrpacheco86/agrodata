@@ -1,0 +1,31 @@
+#cloud-config
+# Prepara a VM para receber o compose. Não sobe a aplicação: isso exige segredos, e segredo não
+# entra em metadata de instância (fica legível para quem tiver acesso à API — ADR-001).
+package_update: true
+package_upgrade: true
+
+packages:
+  - docker.io
+  - docker-compose-v2
+  - iptables-persistent
+  - unattended-upgrades
+  - postgresql-client-16   # pg_dump do backup e psql do runbook, sem precisar entrar no container
+
+write_files:
+  # Patch automático de segurança do SO. Numa PaaS isso vinha de graça; numa VM é responsabilidade
+  # nossa, e a forma de não esquecer é deixar a máquina se atualizar sozinha (ADR-011).
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+runcmd:
+  - systemctl enable --now docker
+  - usermod -aG docker ubuntu
+  # As imagens Ubuntu da OCI trazem um iptables que barra tudo além do SSH — a security list da
+  # VCN liberar 80/443 não basta, e este é o motivo mais comum de "abri a porta e não responde".
+  - iptables -I INPUT -p tcp --dport 80 -j ACCEPT
+  - iptables -I INPUT -p tcp --dport 443 -j ACCEPT
+  - netfilter-persistent save
+  - install -d -o ubuntu -g ubuntu /opt/agrodata
+  - systemctl enable --now unattended-upgrades
