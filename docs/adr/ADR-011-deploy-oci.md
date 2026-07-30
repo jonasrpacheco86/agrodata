@@ -46,12 +46,14 @@ Caddy obtém e renova sozinho. Airflow e Metabase continuam fora do ar.
   barato. O procedimento está em [`docs/runbook-ingestao.md`](../runbook-ingestao.md), porque
   processo manual sem runbook é processo que não acontece.
 
-  Duas ressalvas que o runbook detalha e que só apareceram ao escrevê-lo: as DAGs são idempotentes
-  mas **não incrementais** — em `clima_openmeteo` e `precos_ipeadata` o `DELETE` é por município e
-  por série, não por ano, então reduzir o intervalo apaga o histórico em vez de recortá-lo, e o
-  `mart` fica com linhas órfãs porque o transform é upsert puro. Enquanto a ingestão for manual
-  isso é uma regra de operação; num cron seria um incidente esperando data marcada. Se um dia
-  entrar uma fonte de cadência diária, esta decisão cai — e essa aspereza precisa cair antes.
+  Escrever o runbook expôs um defeito que a ingestão manual vinha escondendo: `clima_openmeteo`
+  apagava o município inteiro e `precos_ipeadata` a série inteira, de modo que o parâmetro de ano
+  recortava o que se buscava na API **sem** recortar o que se apagava no banco — reduzir o
+  intervalo destruía o histórico, e em silêncio, porque os transforms são upsert e o `mart` seguia
+  exibindo o que o `raw` havia perdido. Corrigido: o `DELETE` das três DAGs agora cobre exatamente
+  o intervalo reposto. Vale como lição de método — **um processo manual esconde defeitos que um
+  agendamento transformaria em incidente**, e foi documentar o procedimento, não executá-lo, que
+  revelou este. Se um dia entrar uma fonte de cadência diária, esta decisão cai.
 - **VM de 1 OCPU / 4 GB**, e não os 2 OCPU / 12 GB do teto gratuito. O workload medido (743 MB para
   o MCP com o modelo residente em arm64, mais Postgres) cabe folgado, e o número menor ataca um
   risco específico: a Oracle pode **recuperar instância Always Free ociosa por 7 dias** quando CPU,

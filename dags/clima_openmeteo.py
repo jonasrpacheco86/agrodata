@@ -77,7 +77,16 @@ def clima_openmeteo():
                     (cod_ibge, datas[i], chuva[i], et0[i]) for i in range(len(datas))
                 ]
                 with conn.cursor() as cur:
-                    cur.execute("DELETE FROM raw.clima_openmeteo WHERE cod_ibge = %s", (cod_ibge,))
+                    # O DELETE tem de cobrir exatamente o que o INSERT abaixo repõe. Apagar o
+                    # município inteiro (a primeira versão) fazia o parâmetro de ano recortar o
+                    # que se busca na API sem recortar o que se apaga: rodar um intervalo menor
+                    # levava junto o histórico, e em silêncio, porque o transform é upsert e o
+                    # `mart` continuava exibindo os anos que o `raw` tinha perdido.
+                    cur.execute(
+                        "DELETE FROM raw.clima_openmeteo "
+                        "WHERE cod_ibge = %s AND data BETWEEN %s::date AND %s::date",
+                        (cod_ibge, start, end),
+                    )
                     if registros:
                         execute_values(
                             cur,

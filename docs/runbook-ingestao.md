@@ -8,30 +8,31 @@ Ele existe porque a ingestão é **manual e sem agenda**, por decisão registrad
 diário refetcharia dado idêntico quase todo dia. Processo manual sem procedimento escrito é
 processo que não acontece — é o mesmo argumento que o ADR-009 usa para a rotação de segredos.
 
-## Leia isto antes de mexer nos parâmetros
+## Segurança de repetir
 
-As DAGs são idempotentes **para os mesmos parâmetros**: rodar duas vezes seguidas com a mesma
-configuração produz o mesmo resultado. Mas elas não são *incrementais*, e a diferença morde:
+As três DAGs são **idempotentes e recortáveis**: cada uma apaga exatamente o intervalo que vai
+repor, e nada além dele.
 
-| DAG | O que o `DELETE` apaga | Recorte menor é seguro? |
-|---|---|---|
-| `ibge_sidra_producao` | `WHERE ano = %s`, dentro do laço | **sim** — particionado por ano |
-| `clima_openmeteo` | `WHERE cod_ibge = %s` | **não** — apaga *todos* os anos do município |
-| `precos_ipeadata` | `WHERE serie_cod = %s` | **não** — apaga a série inteira |
+| DAG | O que o `DELETE` apaga |
+|---|---|
+| `ibge_sidra_producao` | `WHERE ano = %s`, dentro do laço de anos |
+| `clima_openmeteo` | `WHERE cod_ibge = %s AND data BETWEEN <início> AND <fim>` |
+| `precos_ipeadata` | `WHERE serie_cod = %s AND data >= <ano_inicio>-01-01` |
 
-Em duas das três, o parâmetro de ano recorta **o que se busca na API**, não **o que se apaga no
-banco**. Rodar `clima_openmeteo` com `ano_inicio: 2023` deletaria 2012–2022 e repovoaria só 2023 em
-diante. E o estrago seria silencioso: os `dags/sql/transform_*.sql` são `ON CONFLICT DO UPDATE`
-puros, então o `mart` **manteria** as linhas antigas enquanto o `raw` as perdeu — as duas camadas
-divergem sem erro nenhum, e você só descobre comparando contagens.
+Rodar duas vezes com os mesmos parâmetros produz o mesmo resultado, e rodar um intervalo **menor**
+atualiza só aquele intervalo, deixando o histórico anterior intacto. Não existe cenário em que
+"rodar de novo por via das dúvidas" perca dado.
 
-**Regra prática:** trate os parâmetros como a *definição da extensão do dataset*, não como um
-filtro de execução. Só mexa neles para **ampliar** (ano novo entrando), e nesse caso rode com o
-intervalo **completo**, do início histórico até o ano novo. Os defaults declarados nas DAGs são a
-extensão vigente.
+> Nem sempre foi assim: até 2026-07-30, `clima_openmeteo` apagava o município inteiro e
+> `precos_ipeadata` a série inteira, então o parâmetro de ano recortava o que se buscava na API sem
+> recortar o que se apagava no banco — e o estrago era silencioso, porque os `transform_*.sql` são
+> upsert e o `mart` seguia exibindo os anos que o `raw` tinha perdido. Fica registrado porque é o
+> tipo de armadilha que volta se alguém "simplificar" o `DELETE`.
 
-> Isto é uma aspereza do desenho, não uma regra da natureza — está anotado no `IDEIAS.md` como
-> candidato a correção (alinhar o `DELETE` ao recorte pedido nas três DAGs).
+**Ainda assim, uma ressalva sobre o `mart`:** os transforms são `ON CONFLICT DO UPDATE` puros, sem
+remoção. Se uma fonte **retirar** um dado que já havia publicado, o `raw` reflete a retirada e o
+`mart` mantém a linha órfã. Não é hipótese de laboratório — revisão de série histórica acontece.
+Comparar as contagens da seção "como saber se funcionou" é o que detecta isso.
 
 ## Quando rodar
 
@@ -69,28 +70,27 @@ for d in ibge_sidra_producao clima_openmeteo precos_ipeadata; do
 done
 ```
 
-**Ano novo da PAM — ampliando a extensão.** Aqui os parâmetros mudam, e o intervalo tem de ser o
-**completo** (ver a seção acima sobre o que cada `DELETE` apaga). Suponha que 2024 entrou:
+**Ano novo da PAM — só o que mudou.** Como o `DELETE` acompanha o intervalo pedido, dá para rodar
+o recorte estreito sem medo. Suponha que 2024 entrou:
 
 ```bash
-# SIDRA: só o ano novo bastaria (é particionado por ano), mas o intervalo completo é mais barato
-# de raciocinar do que lembrar qual das três é a exceção.
+# SIDRA: só o ano novo
 docker compose exec -T -e AIRFLOW_CONN_AGRODATA_DW="$AIRFLOW_CONN_AGRODATA_DW" airflow \
-  airflow dags test ibge_sidra_producao -c '{"ano_inicio": 2013, "ano_fim": 2024}'
+  airflow dags test ibge_sidra_producao -c '{"ano_inicio": 2024, "ano_fim": 2024}'
 
-# Clima: intervalo completo, obrigatoriamente. 2012 existe para dar out–dez à safra 2013.
+# Clima: o ciclo da safra 2024 começa em out/2023, então o recorte precisa dos dois anos
 docker compose exec -T -e AIRFLOW_CONN_AGRODATA_DW="$AIRFLOW_CONN_AGRODATA_DW" airflow \
-  airflow dags test clima_openmeteo -c '{"ano_inicio": 2012, "ano_fim": 2024}'
+  airflow dags test clima_openmeteo -c '{"ano_inicio": 2023, "ano_fim": 2024}'
 
-# Preços: só aceita ano_inicio e busca daí até o presente — deixe em 2012. Antes disso a série
-# vem em moedas antigas (cruzeiro etc.), e por isso o corte existe.
+# Preços: `ano_inicio` é o começo da janela reescrita — 2024 repõe de 2024 em diante e preserva o
+# resto. Não desça abaixo de 2012: antes disso a série vem em moedas antigas (cruzeiro etc.).
 docker compose exec -T -e AIRFLOW_CONN_AGRODATA_DW="$AIRFLOW_CONN_AGRODATA_DW" airflow \
-  airflow dags test precos_ipeadata
+  airflow dags test precos_ipeadata -c '{"ano_inicio": 2024}'
 ```
 
-Se a extensão mudou de vez, **atualize os defaults** nas DAGs (`params={...}`) e commite: assim o
-próximo refresh sem `-c` já traz o ano novo, e a definição do dataset fica no código, não na
-memória de quem rodou.
+Se a extensão vigente mudou de vez, **atualize os defaults** nas DAGs (`params={...}`) e commite:
+assim o refresh sem `-c` já traz o ano novo, e a definição do dataset fica no código, não na
+memória de quem rodou por último.
 
 Se o dicionário de dados mudou (descrições novas de views/tools), reindexe os embeddings — este
 roda como `airflow_rw`, direto pelo túnel:
@@ -129,12 +129,10 @@ curl -s -X POST https://agrodata.agilit.me/mcp \
 - **API pública fora do ar** (SIDRA, Open-Meteo, IPEADATA): não há o que fazer além de repetir mais
   tarde. Nenhuma das três tem SLA, e é por isso que o pilar 7 do
   [`secdevops-finops.md`](secdevops-finops.md) declara a dependência externa como limite conhecido.
-- **Dado parcial** (a DAG gravou metade e caiu): rode de novo **com os mesmos parâmetros**. Não há
-  estado sujo a limpar à mão — mas não aproveite para "rodar só o pedaço que faltou", que é
-  exatamente o caminho que apaga o resto nas duas DAGs de full refresh.
-- **`raw` e `mart` divergentes** (contagens que não batem depois de um parâmetro errado): rode a
-  DAG de novo com o intervalo completo. O `transform` é upsert, então ele **não remove** linhas
-  órfãs do `mart`; se sobrarem anos que não existem mais no `raw`, apague-os à mão no fato
-  correspondente antes de reprocessar.
+- **Dado parcial** (a DAG gravou metade e caiu): rode de novo, com os mesmos parâmetros ou com o
+  recorte que faltou. Os dois funcionam, e nenhum perde o que já estava lá.
+- **`raw` e `mart` divergentes** (contagens que não batem): o `transform` é upsert e **não remove**
+  órfãos, então isso aparece quando uma fonte retira um dado que já havia publicado. Apague as
+  linhas órfãs no fato correspondente e rode a DAG de novo.
 - **IPEADATA:** a API não suporta `contains()`/`$select`; o filtro é feito no cliente (ADR-006).
   Se a resposta vier vazia mas com HTTP 200, suspeite de mudança no formato da série, não da rede.
