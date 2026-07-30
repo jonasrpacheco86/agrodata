@@ -84,6 +84,10 @@ sozinho — quem está no terminal decide. Ver [ADR-012](../docs/adr/ADR-012-ent
 
 ## 4. Carregar os dados (Airflow local → VM)
 
+Esta seção é a **carga inicial**. Para as atualizações seguintes — quando rodar cada DAG, com que
+recorte e como conferir que o dado chegou — o procedimento está em
+[`docs/runbook-ingestao.md`](../docs/runbook-ingestao.md).
+
 A 5432 não está na internet. Abra o túnel e rode as DAGs apontando para ele:
 
 ```bash

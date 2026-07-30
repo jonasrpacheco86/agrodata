@@ -33,6 +33,25 @@ Caddy obtém e renova sozinho. Airflow e Metabase continuam fora do ar.
 - **Postgres na própria VM**, não gerenciado: remove o salto entre nuvens, remove a política de
   exclusão de terceiro e dá ao RAG a memória que ele precisa. Os papéis do ADR-002 valem iguais — o
   MCP conecta como `mcp_ro`, e o banco **não tem porta publicada**; a ingestão entra por túnel SSH.
+- **Airflow continua local e sem agenda** (`schedule=None` nas três DAGs). Não é omissão: é a
+  cadência das fontes. A PAM do IBGE é **anual**, os preços do IPEADATA são **mensais**, e só o
+  arquivo do Open-Meteo tem grão diário — e ainda assim com dias de defasagem, alimentando
+  indicadores agregados por ciclo de safra. Um `@daily` refetcharia dado idêntico em 364 de 365
+  dias para a fonte principal: seria custo de compute e de cota de API para produzir exatamente o
+  mesmo `mart`. Some-se que o scheduler dividiria **1 OCPU** com o Postgres e o modelo de
+  embeddings residente, e que subir o orquestrador contraria o ADR-008 sobre o que fica exposto.
+  O que torna isso defensável, e não preguiça, é a ingestão ser **idempotente para os mesmos
+  parâmetros** (cada DAG reescreve sua fatia e os `transform_*.sql` fazem `ON CONFLICT DO UPDATE`):
+  repetir é seguro, então "quando a fonte publicar" é um gatilho tão bom quanto um cron — e mais
+  barato. O procedimento está em [`docs/runbook-ingestao.md`](../runbook-ingestao.md), porque
+  processo manual sem runbook é processo que não acontece.
+
+  Duas ressalvas que o runbook detalha e que só apareceram ao escrevê-lo: as DAGs são idempotentes
+  mas **não incrementais** — em `clima_openmeteo` e `precos_ipeadata` o `DELETE` é por município e
+  por série, não por ano, então reduzir o intervalo apaga o histórico em vez de recortá-lo, e o
+  `mart` fica com linhas órfãs porque o transform é upsert puro. Enquanto a ingestão for manual
+  isso é uma regra de operação; num cron seria um incidente esperando data marcada. Se um dia
+  entrar uma fonte de cadência diária, esta decisão cai — e essa aspereza precisa cair antes.
 - **VM de 1 OCPU / 4 GB**, e não os 2 OCPU / 12 GB do teto gratuito. O workload medido (743 MB para
   o MCP com o modelo residente em arm64, mais Postgres) cabe folgado, e o número menor ataca um
   risco específico: a Oracle pode **recuperar instância Always Free ociosa por 7 dias** quando CPU,

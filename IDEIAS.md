@@ -20,6 +20,7 @@
 
 ## Plataforma e infra
 - Migrations idempotentes (alembic/sqitch) ou aplicar novo DDL com `psql -f` sem `down -v` — hoje cada fase recria o volume e apaga o Metabase/dashboards (dor recorrente nas fases 1–2)
+- **Alinhar o `DELETE` das DAGs ao recorte pedido** — `clima_openmeteo` apaga por `cod_ibge` e `precos_ipeadata` por `serie_cod`, então reduzir o intervalo de anos apaga o histórico em vez de recortá-lo, e o `mart` fica com linhas órfãs (o transform é upsert puro). Hoje é regra de operação no `docs/runbook-ingestao.md`; vira defeito de verdade no dia em que houver agendamento
 - ~~Kubernetes, Argo CD, Jenkins~~ — **resolvido: [ADR-012](docs/adr/ADR-012-entrega-e-orquestracao.md)**. Não é "complexo demais": 2 nós no Always Free consomem 97% da cota (a Oracle cortou o tier pela metade em 15/06/2026), Argo CD só entrega em K8s, e Jenkins seria mais um servidor para patchear
 - Entrega pull-based (timer na VM lendo a tag fixada) — a mais segura das automatizadas, nenhuma credencial de entrada; hoje é peça a mais para um deploy manual de segundos (ADR-012)
 - Pipeline GitHub → SSH para promover — só se a cadência de release mudar; hoje o custo é guardar credencial de produção em terceiro (ADR-012)
