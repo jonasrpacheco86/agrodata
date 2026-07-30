@@ -73,6 +73,13 @@ proteção contra DNS rebinding com `allowed_hosts=[]`, o que faz `/mcp` respond
 enquanto `/healthz` (rota nossa, fora do middleware) segue 200 — serviço verde e inutilizável.
 Roteiro que testa só `localhost` **não pega** isso: o `Host` bate por construção.
 
+**Entrega (ADR-012):** Terraform só provisiona infra (**API key não exige OCI CLI**; só o método
+Security Token exige). CI publica a imagem; promoção é `deploy/atualizar.sh <sha>` na VM, que move
+o checkout para o **mesmo commit** da imagem e **verifica** (`/healthz`, 401 sem token e o handshake
+contra o domínio real) antes de declarar sucesso. Sem Kubernetes/Argo CD/Jenkins: 2 nós no Always
+Free consumiriam **97% da cota** (1.500 OCPU-h e 9.000 GB-h/mês, depois de a Oracle cortar o tier
+pela metade em 15/06/2026 sem anúncio) contra 49% da VM única.
+
 **Falta:** aplicar na OCI (terraform apply → DNS → passos 3-4 do runbook), verificar contra o
 domínio real e taggear `v1.1.0`. V1 (`v1.0.0`) já publicada.
 
@@ -170,7 +177,7 @@ e nenhum serviço conecta ao banco como superusuário.
   `.env.example` é liberado. Para liberar um caso legítimo, o humano ajusta o hook.
 - **Skill `/novo-adr`** (user-only): cria um ADR curto e numerado em `docs/adr/` (risco → decisão
   → o que ficou de fora → função NIST CSF). `ADR-001`–`ADR-005` reservados ao pilar de segurança;
-  arquitetura de `ADR-006` em diante (`006`–`011` já usados — o próximo é `ADR-012`).
+  arquitetura de `ADR-006` em diante (`006`–`012` já usados — o próximo é `ADR-013`).
 
 ## Segredos (ADR-001)
 

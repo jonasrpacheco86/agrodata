@@ -233,9 +233,17 @@ com uma tag flutuante, que republica sozinho o que o registro tiver naquele mome
 **Controle.** Duas metades. O CI publica no GHCR uma imagem identificada pelo **SHA do commit**, e
 só depois de non-root + smoke + trivy — o artefato que roda é o que foi varrido, o que fecha uma
 lacuna real do desenho anterior, onde o CI varria uma imagem descartada enquanto a plataforma
-construía a sua. E a VM roda uma **tag fixa** no `deploy.env`: publicar não é promover; promover é
-alguém editar aquela linha. **Rollback** é editar de volta para o SHA anterior — barato justamente
-porque o serviço é sem estado, e agora rápido porque a imagem antiga já está no registro.
+construía a sua. E a VM promove com `deploy/atualizar.sh <sha>`: publicar não é promover.
+
+O script existe para que a promoção **se verifique** em vez de se supor. Ele move o checkout do
+repositório para o mesmo commit da imagem (senão compose, `Caddyfile` e DDL podem ser de uma versão
+e o binário de outra — duas fontes de verdade para a mesma release), sobe, e só declara sucesso
+depois de `/healthz` 200, `/mcp` sem token 401 e o **handshake `initialize` contra o domínio real** —
+a única checagem que pega o `421` que passaria por um health check verde. **Rollback** é o comando
+que ele próprio imprime ao falhar: barato porque o serviço é sem estado e a imagem antiga continua
+no registro. Ele não reverte sozinho de propósito — quem roda está olhando, e reverter automático
+esconderia a causa. Ver [ADR-012](adr/ADR-012-entrega-e-orquestracao.md), que registra também por
+que não há Kubernetes, Argo CD nem Jenkins nesta esteira.
 
 A separação vale porque **as duas metades do sistema têm cadências diferentes**: a ingestão roda
 local e escreve por túnel (dado novo não exige deploy), o MCP só muda quando o código muda.
@@ -410,11 +418,11 @@ patchear, para entregar exatamente a mesma demonstração.
 | Actions pinadas por SHA + Dependabot | **adotado** (Fase 5) | tag móvel é código de terceiro que muda sozinho |
 | Container non-root, tag fixada, scan de imagem | **adotado** (Fase 5) | ADR-009; invariante provado no CI |
 | Rate limit, `statement_timeout`, `CONNECTION LIMIT` | **adotado** (Fase 5) | ADR-009/010; segurança e custo no mesmo controle |
-| Promoção manual (tag fixa no `deploy.env`) | **adotado** (Fase 5) | push não deve ser a operação mais poderosa do projeto |
+| Promoção manual e verificada (`deploy/atualizar.sh`) | **adotado** (Fase 5) | push não deve ser a operação mais poderosa do projeto; e promoção sem verificação é suposição |
+| Kubernetes / Argo CD / Jenkins | **fora** | ADR-012: 2 nós consumiriam 97% da cota Always Free; Argo só entrega em K8s; Jenkins é mais um servidor para patchear |
 | Imagem varrida publicada e puxada por SHA | **adotado** (ADR-011) | o artefato que roda é o que o CI varreu, não um rebuild parecido |
 | Infra em Terraform + IP reservado | **adotado** (ADR-011) | recriar a VM é um comando, e o DNS não precisa ser tocado |
 | Patch automático de segurança do SO | **adotado** (ADR-011) | numa VM o host é nosso; `unattended-upgrades` no cloud-init |
-| Kubernetes / service mesh | **fora** | 1 serviço público sem estado; Compose basta (`IDEIAS.md`) |
 | mTLS entre serviços | **fora** | não há malha: um serviço, TLS terminado no Caddy |
 | WAF | **fora** | superfície é um endpoint JSON autenticado sem SQL arbitrário (ADR-004) |
 | SIEM / agregação de logs | **fora** | 3 containers, zero usuários reais; log do host é proporcional |

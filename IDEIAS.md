@@ -20,8 +20,9 @@
 
 ## Plataforma e infra
 - Migrations idempotentes (alembic/sqitch) ou aplicar novo DDL com `psql -f` sem `down -v` — hoje cada fase recria o volume e apaga o Metabase/dashboards (dor recorrente nas fases 1–2)
-- Kubernetes (Compose + IaC bastam para este porte — escrever ADR "por que não")
-- Jenkins (GitHub Actions cobre — ADR "por que não")
+- ~~Kubernetes, Argo CD, Jenkins~~ — **resolvido: [ADR-012](docs/adr/ADR-012-entrega-e-orquestracao.md)**. Não é "complexo demais": 2 nós no Always Free consomem 97% da cota (a Oracle cortou o tier pela metade em 15/06/2026), Argo CD só entrega em K8s, e Jenkins seria mais um servidor para patchear
+- Entrega pull-based (timer na VM lendo a tag fixada) — a mais segura das automatizadas, nenhuma credencial de entrada; hoje é peça a mais para um deploy manual de segundos (ADR-012)
+- Pipeline GitHub → SSH para promover — só se a cadência de release mudar; hoje o custo é guardar credencial de produção em terceiro (ADR-012)
 - Coroot/observabilidade avançada (3 containers, zero usuários — ADR "por que não")
 - Interface web própria para o agente (o MCP + Claude Desktop é a interface da V1)
 - App mobile

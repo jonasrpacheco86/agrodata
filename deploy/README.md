@@ -69,6 +69,19 @@ docker compose -f deploy/compose.yaml --env-file /opt/agrodata/deploy.env logs -
 O MCP demora alguns segundos a mais para abrir a porta: ele carrega o modelo de embeddings **antes**
 de escutar, de propósito (ver `_run` em `mcp_server/server.py`).
 
+### Promover uma versão nova (depois da primeira vez)
+
+```bash
+sudo install -m 755 deploy/atualizar.sh /opt/agrodata/atualizar.sh   # uma vez
+/opt/agrodata/atualizar.sh <sha-do-commit>
+```
+
+O `<sha>` identifica as duas metades ao mesmo tempo: a imagem no GHCR **e** o commit de onde saem o
+compose, o `Caddyfile` e os DDL — o script move o checkout junto, para nunca haver binário de uma
+versão com configuração de outra. Ele sobe e **verifica** (`/healthz`, 401 sem token e o handshake
+contra o domínio real); se falhar, imprime o comando de rollback e sai com erro, sem reverter
+sozinho — quem está no terminal decide. Ver [ADR-012](../docs/adr/ADR-012-entrega-e-orquestracao.md).
+
 ## 4. Carregar os dados (Airflow local → VM)
 
 A 5432 não está na internet. Abra o túnel e rode as DAGs apontando para ele:
