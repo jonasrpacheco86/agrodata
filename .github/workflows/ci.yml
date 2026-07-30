@@ -74,6 +74,24 @@ jobs:
           uid=$(docker run --rm agrodata-mcp:ci id -u)
           echo "uid=$uid"
           test "$uid" -ne 0
+      # Nenhum outro job carrega o `server.py` com o SDK real: `testes-borda` usa stubs (para custar
+      # segundos) e o build acima só provava que a imagem existe. Sem isto, um bump que quebra o
+      # import passa com todos os checks verdes — foi o que aconteceu com o `mcp` 2.0.0. Fica aqui,
+      # e não num job próprio, porque a imagem já está construída: custo zero de instalação, e o que
+      # se testa é o artefato que vai ao ar. O preço, declarado: como o job é restrito a PR e main,
+      # push de branch continua sem esta prova.
+      - name: Smoke — o módulo importa com o SDK real e registra as 5 tools
+        run: |
+          docker run --rm --network none -e MCP_ALLOWED_HOSTS=localhost \
+            agrodata-mcp:ci python mcp_server/smoke_import.py
+      - name: E sem MCP_ALLOWED_HOSTS o processo recusa subir, em vez de publicar 421 calado
+        run: |
+          if saida=$(docker run --rm --network none agrodata-mcp:ci \
+                       python mcp_server/smoke_import.py 2>&1); then
+            echo "subiu sem a lista de hosts: /mcp responderia 421 com /healthz verde"; exit 1
+          fi
+          echo "$saida" | tail -1
+          echo "$saida" | grep -q MCP_ALLOWED_HOSTS
       - name: Varredura da imagem (trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:

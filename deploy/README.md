@@ -99,8 +99,11 @@ docker run --rm --network none agrodata-mcp:test python -c \
   "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')"
 # sem rede e sem erro = o modelo está no cache da imagem, não é baixado no cold start
 
-# a imagem já traz MCP_TRANSPORT=http; sem MCP_ALLOWED_HOSTS ela falha no start de propósito:
-docker run --rm -e MCP_AUTH_TOKEN=teste123 agrodata-mcp:test || echo "^ esperado: exige MCP_ALLOWED_HOSTS"
+# o módulo carrega com o SDK real e entrega as 5 tools (o que os testes com stub não provam):
+docker run --rm --network none -e MCP_ALLOWED_HOSTS=localhost agrodata-mcp:test \
+  python mcp_server/smoke_import.py
+# a imagem já traz MCP_TRANSPORT=http; sem host nenhum ela falha no start de propósito:
+docker run --rm -e MCP_AUTH_TOKEN=teste123 agrodata-mcp:test || echo "^ esperado: exige a lista de hosts"
 
 docker run -d --rm --name mcp-test -p 8123:8000 -e MCP_ALLOWED_HOSTS='localhost:*' \
   -e MCP_AUTH_TOKEN=teste123 -e MCP_DB_URL="postgresql://mcp_ro:...@127.0.0.1/agrodata" agrodata-mcp:test
