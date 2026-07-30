@@ -34,32 +34,26 @@ def _seguranca_transporte() -> TransportSecuritySettings | None:
     falha é silenciosa — `/healthz` é rota nossa, fora do middleware do SDK, e continua em 200,
     então o host marca como saudável um serviço inutilizável.
 
-    A lista sai da primeira fonte que existir:
+    A lista vem de `MCP_ALLOWED_HOSTS`, e em modo `http` ela é **obrigatória**: faltando, o
+    processo não sobe. Os dois atalhos seriam piores — desligar a proteção por omissão esconde a
+    perda do controle de quem esquecer a variável, e manter o padrão do SDK publica o 421. Falhar
+    no start põe o erro onde alguém está olhando, e não no primeiro cliente.
 
-    1. `MCP_ALLOWED_HOSTS` — override explícito (domínio próprio, docker local, mais de um host);
-    2. `RENDER_EXTERNAL_HOSTNAME` — injetada pela plataforma no web service.
-    3. Nenhuma das duas, em modo `http`: o processo **não sobe**.
+    Declarar em vez de descobrir só é correto porque o hostname é **nosso** (`agrodata.agilit.me`,
+    apontado por A record para a VM). Numa PaaS que gera o nome do serviço isso não valeria: lá o
+    hostname não é conhecível antes do deploy e teria de ser lido da plataforma, nunca versionado.
 
-    A ordem existe porque o hostname público **não é conhecível antes do serviço existir**: a
-    Render acrescenta um sufixo aleatório quando o nome já está tomado (`agrodata-mcp-a1b2`).
-    Versionar um palpite seria republicar o mesmo 421 com cara de configuração resolvida; a
-    variável da plataforma é a única fonte que acerta sempre, inclusive depois de renomear.
-    E falhar no start é melhor que os dois atalhos: desligar a proteção por omissão esconde a
-    perda do controle de quem esquecer a variável, e manter o padrão do SDK publica o 421.
-
-    Ressalva: `RENDER_EXTERNAL_HOSTNAME` traz **só** o host `onrender.com`. Com domínio próprio,
-    declare os dois em `MCP_ALLOWED_HOSTS`, separados por vírgula. O formato aceita porta e o
-    curinga de porta do SDK (`mcp.exemplo.com`, `localhost:*`). Em stdio não há Host a validar.
+    Formato: lista separada por vírgula, aceitando porta e o curinga de porta do SDK
+    (`agrodata.agilit.me`, `localhost:*`). Em stdio não há Host header a validar.
     """
     if os.environ.get("MCP_TRANSPORT") != "http":
         return None
-    bruto = os.environ.get("MCP_ALLOWED_HOSTS") or os.environ.get("RENDER_EXTERNAL_HOSTNAME", "")
-    hosts = [h.strip() for h in bruto.split(",") if h.strip()]
+    hosts = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
     if not hosts:
         raise RuntimeError(
-            "MCP_TRANSPORT=http exige MCP_ALLOWED_HOSTS (ou RENDER_EXTERNAL_HOSTNAME, que a "
-            "Render injeta sozinha). Sem isso o SDK recusa todo Host que não seja o de bind e "
-            "/mcp responde 421 — com /healthz em 200, escondendo a falha do health check."
+            "MCP_TRANSPORT=http exige MCP_ALLOWED_HOSTS (ex.: 'agrodata.agilit.me'). Sem ela o "
+            "SDK recusa todo Host que não seja o de bind e /mcp responde 421 — com /healthz em "
+            "200, escondendo a falha do health check."
         )
     # `Origin` só aparece em cliente de navegador e vem com esquema: o host cru nunca casaria.
     return TransportSecuritySettings(
