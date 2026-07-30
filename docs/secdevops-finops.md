@@ -160,12 +160,21 @@ proteção contra DNS rebinding valida o `Host` de `/mcp` contra `allowed_hosts`
 lista **vazia** — só o host de bind passa. Publicado atrás de um hostname, isso é `421 Invalid Host
 header` em toda requisição, enquanto `/healthz` (rota nossa, fora do middleware do SDK) segue em
 `200` e o host marca o serviço como saudável. Um serviço verde e inutilizável é pior que um serviço
-fora do ar, porque ninguém vai olhar. A correção é declarar os hosts em `MCP_ALLOWED_HOSTS`, e a
-decisão que importa é o que fazer quando ela falta: **o processo não sobe**. Desligar a proteção por
-omissão esconderia a perda do controle de quem esquecesse a variável, e manter o padrão do SDK
-publicaria o 421 — falhar no start põe o erro onde alguém está olhando. O `Origin` correspondente é
-derivado com esquema (`https://<host>`): o host cru nunca casaria, e um cliente de navegador levaria
-421 pelo outro lado da mesma checagem.
+fora do ar, porque ninguém vai olhar.
+
+A correção tem duas metades, e a segunda é a que quase passou batido. A primeira: declarar os hosts
+aceitos, e **não subir** quando não houver nenhum — desligar a proteção por omissão esconderia a
+perda do controle de quem esquecesse a variável, e manter o padrão do SDK publicaria o 421; falhar
+no start põe o erro onde alguém está olhando. A segunda: **de onde vem o hostname**. A primeira
+versão o trazia versionado no blueprint, e isso é um palpite — a Render sufixa o nome do serviço
+quando ele já está tomado (`agrodata-mcp-a1b2.onrender.com`), então o valor "configurado" republica
+o mesmo 421 com aparência de resolvido. O servidor lê `RENDER_EXTERNAL_HOSTNAME`, injetada pela
+plataforma, e `MCP_ALLOWED_HOSTS` fica como override para domínio próprio e docker local. A regra
+geral vale além deste caso: **identidade de runtime se lê da plataforma, não se adivinha em
+arquivo** — o repositório não tem como saber o nome que o provedor vai atribuir.
+
+O `Origin` correspondente é derivado com esquema (`https://<host>`): o host cru nunca casaria, e um
+cliente de navegador levaria 421 pelo outro lado da mesma checagem.
 
 Duas lições de processo ficaram junto: um roteiro de verificação que só testa `localhost` **não
 consegue** ver essa classe de falha (o Host bate por construção), e um health check que não passa

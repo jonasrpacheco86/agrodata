@@ -131,13 +131,33 @@ def test_http_sem_hosts_falha_no_start(srv, monkeypatch):
     """Preferir a queda no start ao 421 silencioso em produção."""
     monkeypatch.setenv("MCP_TRANSPORT", "http")
     monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
+    monkeypatch.delenv("RENDER_EXTERNAL_HOSTNAME", raising=False)
     with pytest.raises(RuntimeError, match="MCP_ALLOWED_HOSTS"):
         srv._seguranca_transporte()
+
+
+def test_hostname_da_plataforma_serve_de_fonte(srv, monkeypatch):
+    """O hostname público não é conhecível antes do serviço existir (a Render sufixa nomes
+    tomados), então versionar um palpite republicaria o 421. A variável da plataforma acerta."""
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "agrodata-mcp-a1b2.onrender.com")
+    assert srv._seguranca_transporte().allowed_hosts == ["agrodata-mcp-a1b2.onrender.com"]
+
+
+def test_variavel_explicita_vence_a_da_plataforma(srv, monkeypatch):
+    """Domínio próprio: a variável da plataforma só conhece o host `onrender.com`."""
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.setenv("RENDER_EXTERNAL_HOSTNAME", "agrodata-mcp-a1b2.onrender.com")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "mcp.exemplo.com,agrodata-mcp-a1b2.onrender.com")
+    cfg = srv._seguranca_transporte()
+    assert cfg.allowed_hosts == ["mcp.exemplo.com", "agrodata-mcp-a1b2.onrender.com"]
 
 
 def test_http_com_lista_vazia_tambem_falha(srv, monkeypatch):
     """Variável definida com lixo separador não vale como configuração."""
     monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.delenv("RENDER_EXTERNAL_HOSTNAME", raising=False)
     monkeypatch.setenv("MCP_ALLOWED_HOSTS", " , ")
     with pytest.raises(RuntimeError):
         srv._seguranca_transporte()

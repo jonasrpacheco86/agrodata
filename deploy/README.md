@@ -14,7 +14,11 @@ index_metadados.py --embeddings-->        ▲ mcp_ro (só-leitura)
 ```
 
 ## 1. Neon (Postgres)
-1. Crie um projeto em neon.tech (login GitHub, sem cartão). Postgres 16.
+1. Crie um projeto em neon.tech (login GitHub, sem cartão). Postgres 16. **Escolha a região mais
+   próxima da região do serviço no Render** (ex.: ambos em Oregon/us-west ou ambos em Ohio/us-east):
+   banco e aplicação ficam em provedores diferentes (ver [ADR-008](../docs/adr/ADR-008-exposicao-publica.md)),
+   e o salto de rede entre eles é o preço dessa escolha — regiões distantes o transformam em
+   latência visível a cada consulta.
 2. Pegue a **connection string do dono** (`NEON_OWNER_URL`).
 3. Crie papéis e schemas (troque as senhas no arquivo antes):
    ```bash
@@ -53,13 +57,15 @@ MCP_DB_URL="postgresql://airflow_rw:<senha>@<host-neon>/<db>?sslmode=require" \
      nos dois hosts (o timeout vai por `SET LOCAL`), mas o runbook fixa o previsível.
    - `MCP_AUTH_TOKEN` = um token forte (ex.: `openssl rand -hex 32`).
 
-   O blueprint já traz `MCP_ALLOWED_HOSTS=agrodata-mcp.onrender.com` — **confira se bate com o
-   hostname real do serviço**. É a lista de `Host` que o SDK aceita em `/mcp`: a proteção contra
-   DNS rebinding vem ligada com a lista vazia, o que aceita só o host de bind e faria todo acesso
-   ao endpoint responder `421 Invalid Host header` — com `/healthz` em 200, porque é rota nossa,
-   fora do middleware do SDK. Faltando a variável, o processo **não sobe** (é deliberado: erro no
-   deploy é mais barato que um serviço verde e mudo). Domínio próprio entra na mesma lista,
-   separado por vírgula.
+   **Host aceito em `/mcp`:** nada a fazer no caso normal. A proteção contra DNS rebinding do SDK
+   vem ligada com a lista vazia — aceita só o host de bind — e faria todo acesso ao endpoint
+   responder `421 Invalid Host header`, com `/healthz` em 200 (é rota nossa, fora do middleware do
+   SDK), ou seja: serviço verde no painel e inutilizável. O servidor resolve isso lendo o
+   `RENDER_EXTERNAL_HOSTNAME` que a plataforma injeta, então acerta mesmo que a Render sufixe o
+   nome do serviço. Declare `MCP_ALLOWED_HOSTS` **só** com domínio próprio, listando os dois hosts
+   separados por vírgula (a variável da plataforma conhece apenas o `onrender.com`). Sem nenhuma
+   das duas em modo `http`, o processo não sobe — deliberado: erro no deploy é mais barato que um
+   serviço verde e mudo.
 3. Deploy. O blueprint vem com **`autoDeploy: false`** (ADR-009): push no `main` não publica
    sozinho — publique pelo painel depois do CI verde. Rollback = redeploy do commit anterior.
    O health check é `/healthz` (sem auth); o endpoint MCP é `/mcp` (exige bearer).
@@ -67,12 +73,13 @@ MCP_DB_URL="postgresql://airflow_rw:<senha>@<host-neon>/<db>?sslmode=require" \
 
 ## 4. Validar
 ```bash
-URL=https://agrodata-mcp.onrender.com
+# copie a URL do painel: o nome pode vir com sufixo (agrodata-mcp-a1b2.onrender.com)
+URL=https://<seu-servico>.onrender.com
 # health (200, sem token):
 curl $URL/healthz
 # sem token (401):
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp
-# handshake com token: 200 — e NUNCA 421. Um 421 aqui é MCP_ALLOWED_HOSTS sem o hostname público;
+# handshake com token: 200 — e NUNCA 421. Um 421 aqui é a lista de hosts sem o hostname público;
 # note que o /healthz acima responderia 200 do mesmo jeito, então esta é a linha que prova o deploy:
 curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp \
   -H "Authorization: Bearer $MCP_AUTH_TOKEN" -H 'Content-Type: application/json' \
