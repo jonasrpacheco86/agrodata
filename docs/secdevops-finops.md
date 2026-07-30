@@ -155,6 +155,22 @@ O bearer é comparado em **bytes**, não em `str`: `hmac.compare_digest` sobre `
 `TypeError` diante de qualquer caractere não-ASCII, e o header é do cliente — em `str` isso seria
 um `500` acionável sem token, no lugar do `401`.
 
+Antes dos tetos há um controle que **veio ligado do SDK e quase derrubou o deploy calado**: a
+proteção contra DNS rebinding valida o `Host` de `/mcp` contra `allowed_hosts`, que por padrão é a
+lista **vazia** — só o host de bind passa. Publicado atrás de um hostname, isso é `421 Invalid Host
+header` em toda requisição, enquanto `/healthz` (rota nossa, fora do middleware do SDK) segue em
+`200` e o host marca o serviço como saudável. Um serviço verde e inutilizável é pior que um serviço
+fora do ar, porque ninguém vai olhar. A correção é declarar os hosts em `MCP_ALLOWED_HOSTS`, e a
+decisão que importa é o que fazer quando ela falta: **o processo não sobe**. Desligar a proteção por
+omissão esconderia a perda do controle de quem esquecesse a variável, e manter o padrão do SDK
+publicaria o 421 — falhar no start põe o erro onde alguém está olhando. O `Origin` correspondente é
+derivado com esquema (`https://<host>`): o host cru nunca casaria, e um cliente de navegador levaria
+421 pelo outro lado da mesma checagem.
+
+Duas lições de processo ficaram junto: um roteiro de verificação que só testa `localhost` **não
+consegue** ver essa classe de falha (o Host bate por construção), e um health check que não passa
+pelo caminho real do serviço atesta menos do que parece.
+
 Atrás disso permanece tudo do [ADR-004](adr/ADR-004-superficie-mcp.md), que a exposição pública não
 enfraqueceu: sem text-to-SQL, consulta parametrizada fixa por ferramenta, `LIMIT 500`, conexão
 somente-leitura. Somou-se `statement_timeout = 15 s` — uma consulta travada é compute faturado sem
@@ -164,8 +180,10 @@ Não é redundância decorativa: como parâmetro de startup (`options=-c ...`, a
 teto seria descartado ou recusado por um pooler em modo transaction.
 
 **Pronto quando.** `/healthz` responde 200 sem token; `/mcp` responde 401 sem token, com token
-errado e com header não-ASCII (401, nunca 500); uma rajada anônima acima de 30/min termina em 429
-**sem** consumir o teto de quem está autenticado; o modo `stdio` local segue intacto.
+errado e com header não-ASCII (401, nunca 500); com token e o `Host` público, o `initialize`
+responde **200 — nunca 421**, e com um `Host` fora da lista, 421; uma rajada anônima acima de
+30/min termina em 429 **sem** consumir o teto de quem está autenticado; o modo `stdio` local segue
+intacto.
 
 **Custo.** Rate limit em memória **não sobrevive a restart nem se soma entre instâncias**. No free
 tier há uma instância só, então é correto hoje e vira insuficiente no dia em que houver duas —

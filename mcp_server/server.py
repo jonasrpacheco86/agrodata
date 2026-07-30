@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import psycopg
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)  # NUNCA stdout: é o canal MCP
 log = logging.getLogger("agrodata-mcp")
@@ -24,7 +25,39 @@ MODELO = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 # Consulta que trava é compute queimado na cota do banco serverless (ADR-010).
 TIMEOUT_MS = 15_000
 
-mcp = FastMCP("agrodata")
+
+def _seguranca_transporte() -> TransportSecuritySettings | None:
+    """Hosts aceitos no `Host`/`Origin` de `/mcp` — proteção contra DNS rebinding do SDK.
+
+    O SDK liga essa proteção por padrão com a lista **vazia**, o que aceita apenas o host de bind:
+    publicado atrás de um hostname (`agrodata-mcp.onrender.com`), todo acesso a `/mcp` responde
+    `421 Invalid Host header`. E a falha é silenciosa — `/healthz` é rota nossa, fora do middleware
+    do SDK, e continua em 200, então o host marca como saudável um serviço inutilizável.
+
+    Daí `MCP_ALLOWED_HOSTS` ser **obrigatória** no modo `http`. Os dois atalhos seriam piores:
+    desligar a proteção por omissão esconde a perda do controle em quem esquecer a variável, e
+    manter o padrão do SDK publica o 421. Faltando, o processo não sobe — falha no start, onde se
+    vê, e não no primeiro cliente.
+
+    Formato: lista separada por vírgula, com porta quando houver e aceitando o curinga de porta do
+    SDK (`agrodata-mcp.onrender.com`, `mcp.exemplo.com`, `localhost:*`). Em stdio não há Host
+    header a validar.
+    """
+    if os.environ.get("MCP_TRANSPORT") != "http":
+        return None
+    hosts = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if not hosts:
+        raise RuntimeError(
+            "MCP_TRANSPORT=http exige MCP_ALLOWED_HOSTS (ex.: 'agrodata-mcp.onrender.com'). "
+            "Sem ela o SDK recusa todo Host que não seja o de bind e /mcp responde 421."
+        )
+    # `Origin` só aparece em cliente de navegador e vem com esquema: o host cru nunca casaria.
+    return TransportSecuritySettings(
+        allowed_hosts=hosts, allowed_origins=[f"https://{h}" for h in hosts]
+    )
+
+
+mcp = FastMCP("agrodata", transport_security=_seguranca_transporte())
 _embedder = None
 
 

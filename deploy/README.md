@@ -52,6 +52,14 @@ MCP_DB_URL="postgresql://airflow_rw:<senha>@<host-neon>/<db>?sslmode=require" \
      papel, atravessando o `statement_timeout` e o `CONNECTION LIMIT` (ADR-010). O código funciona
      nos dois hosts (o timeout vai por `SET LOCAL`), mas o runbook fixa o previsível.
    - `MCP_AUTH_TOKEN` = um token forte (ex.: `openssl rand -hex 32`).
+
+   O blueprint já traz `MCP_ALLOWED_HOSTS=agrodata-mcp.onrender.com` — **confira se bate com o
+   hostname real do serviço**. É a lista de `Host` que o SDK aceita em `/mcp`: a proteção contra
+   DNS rebinding vem ligada com a lista vazia, o que aceita só o host de bind e faria todo acesso
+   ao endpoint responder `421 Invalid Host header` — com `/healthz` em 200, porque é rota nossa,
+   fora do middleware do SDK. Faltando a variável, o processo **não sobe** (é deliberado: erro no
+   deploy é mais barato que um serviço verde e mudo). Domínio próprio entra na mesma lista,
+   separado por vírgula.
 3. Deploy. O blueprint vem com **`autoDeploy: false`** (ADR-009): push no `main` não publica
    sozinho — publique pelo painel depois do CI verde. Rollback = redeploy do commit anterior.
    O health check é `/healthz` (sem auth); o endpoint MCP é `/mcp` (exige bearer).
@@ -59,10 +67,17 @@ MCP_DB_URL="postgresql://airflow_rw:<senha>@<host-neon>/<db>?sslmode=require" \
 
 ## 4. Validar
 ```bash
+URL=https://agrodata-mcp.onrender.com
 # health (200, sem token):
-curl https://agrodata-mcp.onrender.com/healthz
+curl $URL/healthz
 # sem token (401):
-curl -s -o /dev/null -w '%{http_code}\n' -X POST https://agrodata-mcp.onrender.com/mcp
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp
+# handshake com token: 200 — e NUNCA 421. Um 421 aqui é MCP_ALLOWED_HOSTS sem o hostname público;
+# note que o /healthz acima responderia 200 do mesmo jeito, então esta é a linha que prova o deploy:
+curl -s -o /dev/null -w '%{http_code}\n' -X POST $URL/mcp \
+  -H "Authorization: Bearer $MCP_AUTH_TOKEN" -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 ```
 Para exercitar as ferramentas, use o **MCP Inspector** apontando para a URL `/mcp` com o header
 `Authorization: Bearer <MCP_AUTH_TOKEN>` (o conector nativo do Claude Desktop espera OAuth; o bearer é
@@ -77,10 +92,22 @@ docker run --rm --network none agrodata-mcp:test python -c \
   "from fastembed import TextEmbedding; TextEmbedding(model_name='sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2')"
 # sem rede e sem erro = o modelo está no cache da imagem, não é baixado no cold start
 
-docker run -d --rm --name mcp-test -p 8123:8000 \
+# a imagem já traz MCP_TRANSPORT=http; sem MCP_ALLOWED_HOSTS ela falha no start de propósito:
+docker run --rm -e MCP_AUTH_TOKEN=teste123 agrodata-mcp:test || echo "^ esperado: exige MCP_ALLOWED_HOSTS"
+
+docker run -d --rm --name mcp-test -p 8123:8000 -e MCP_ALLOWED_HOSTS='localhost:*' \
   -e MCP_AUTH_TOKEN=teste123 -e MCP_DB_URL="postgresql://mcp_ro:...@127.0.0.1/agrodata" agrodata-mcp:test
 curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8123/healthz          # 200 (sem token)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp      # 401
+# Host fora da lista: 421 — e repare que o /healthz acima continua 200, que é justamente por que
+# um health check verde não prova o deploy (o teste contra `localhost` sozinho não pega isto):
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
+  -H 'Host: exemplo.invalido' -H 'Authorization: Bearer teste123'               # 421
+# Host da lista, handshake completo: 200
+curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
+  -H 'Authorization: Bearer teste123' -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"curl","version":"1"}}}'
 # header não-ASCII: 401 também, nunca 500 (o bearer é comparado em bytes)
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
   -H "$(printf 'Authorization: Bearer \xff')"                                   # 401

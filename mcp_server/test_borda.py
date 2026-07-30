@@ -29,18 +29,28 @@ def _carrega_server():
 
     class _FastMCPFake:
         def __init__(self, *a, **k):
-            pass
+            self.kwargs = k
 
         def tool(self, *a, **k):
             return lambda f: f
 
+    class _TransportSecurityFake:
+        """Guarda os argumentos para o teste inspecionar — a validação em si é do SDK."""
+
+        def __init__(self, **k):
+            self.__dict__.update(k)
+
     fastmcp = types.ModuleType("mcp.server.fastmcp")
     fastmcp.FastMCP = _FastMCPFake
+    transport = types.ModuleType("mcp.server.transport_security")
+    transport.TransportSecuritySettings = _TransportSecurityFake
     sys.modules["mcp"] = types.ModuleType("mcp")
     sys.modules["mcp.server"] = types.ModuleType("mcp.server")
     sys.modules["mcp.server.fastmcp"] = fastmcp
+    sys.modules["mcp.server.transport_security"] = transport
 
     sys.path.insert(0, str(Path(__file__).parent))
+    sys.modules.pop("server", None)  # import limpo: o módulo lê o ambiente na carga
     return importlib.import_module("server")
 
 
@@ -103,3 +113,40 @@ def test_bearer_correto_confere(srv):
 
 def test_bearer_errado_recusa(srv):
     assert srv._bearer_confere("Bearer errado", b"Bearer abc") is False
+
+
+# --- Hosts aceitos em /mcp (proteção contra DNS rebinding do SDK) -----------------------------
+# O padrão do SDK — proteção ligada com lista vazia — responde 421 a todo Host que não seja o de
+# bind, e /healthz seguiria em 200 escondendo a falha do host. Os testes abaixo fixam as três
+# saídas que importam: stdio não valida nada, http sem a variável não sobe, http com a variável
+# leva os hosts (e as origens correspondentes) ao SDK.
+
+
+def test_stdio_nao_configura_seguranca_de_transporte(srv):
+    """Sem HTTP não há Host header — configurar aqui só criaria um jeito de errar."""
+    assert srv._seguranca_transporte() is None
+
+
+def test_http_sem_hosts_falha_no_start(srv, monkeypatch):
+    """Preferir a queda no start ao 421 silencioso em produção."""
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.delenv("MCP_ALLOWED_HOSTS", raising=False)
+    with pytest.raises(RuntimeError, match="MCP_ALLOWED_HOSTS"):
+        srv._seguranca_transporte()
+
+
+def test_http_com_lista_vazia_tambem_falha(srv, monkeypatch):
+    """Variável definida com lixo separador não vale como configuração."""
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", " , ")
+    with pytest.raises(RuntimeError):
+        srv._seguranca_transporte()
+
+
+def test_http_aceita_lista_e_deriva_as_origens(srv, monkeypatch):
+    monkeypatch.setenv("MCP_TRANSPORT", "http")
+    monkeypatch.setenv("MCP_ALLOWED_HOSTS", "agrodata-mcp.onrender.com, localhost:*")
+    cfg = srv._seguranca_transporte()
+    assert cfg.allowed_hosts == ["agrodata-mcp.onrender.com", "localhost:*"]
+    # Origin vem com esquema; o host cru nunca casaria e um cliente de navegador levaria 421.
+    assert cfg.allowed_origins == ["https://agrodata-mcp.onrender.com", "https://localhost:*"]
