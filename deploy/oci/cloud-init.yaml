@@ -27,5 +27,12 @@ runcmd:
   - iptables -I INPUT -p tcp --dport 80 -j ACCEPT
   - iptables -I INPUT -p tcp --dport 443 -j ACCEPT
   - netfilter-persistent save
+  # gh: confere a atestação do SBOM antes de cada promoção (ADR-013). Vem do repositório oficial
+  # porque o pacote do Ubuntu 24.04 é anterior ao comando `gh attestation`.
+  - install -d -m 755 /etc/apt/keyrings
+  - curl -fsSL -o /etc/apt/keyrings/githubcli-archive-keyring.gpg https://cli.github.com/packages/githubcli-archive-keyring.gpg
+  - chmod 644 /etc/apt/keyrings/githubcli-archive-keyring.gpg
+  - echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/githubcli-archive-keyring.gpg] https://cli.github.com/packages stable main" > /etc/apt/sources.list.d/github-cli.list
+  - apt-get update && apt-get install -y gh
   - install -d -o ubuntu -g ubuntu /opt/agrodata
   - systemctl enable --now unattended-upgrades

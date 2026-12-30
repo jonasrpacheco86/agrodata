@@ -35,9 +35,13 @@ Let's Encrypt limita tentativas falhas.
 ## 2. Publicar a imagem
 
 O CI publica no GHCR, no `main`, **depois** de non-root + smoke + trivy — o artefato que roda é o
-que foi varrido (ADR-009). Pegue a tag do job `imagem-mcp`:
+que foi varrido (ADR-009) — e atesta o SBOM dele no digest publicado ([ADR-013](../docs/adr/ADR-013-sbom-atestado.md)). Pegue a tag do job `imagem-mcp`:
 `ghcr.io/<owner>/agrodata-mcp:<sha>`. Publicar não é promover: a VM só muda de versão quando você
-fixa a tag nova no passo seguinte.
+fixa o digest novo no passo seguinte.
+
+**Só depois do primeiro push:** o pacote nasce **privado** no GHCR, mesmo com o repositório público. Torne-o
+público em *Package settings → Change visibility*; sem isso, o `docker pull` da VM falha. O `GH_TOKEN` do
+passo 3 não resolve: ele serve à conferência da atestação, não ao login no registro.
 
 ## 3. Subir a aplicação
 
@@ -56,11 +60,30 @@ POSTGRES_DB=agrodata
 AIRFLOW_DB_PASSWORD=<forte>       # papel airflow_rw, usado pela ingestão via túnel
 METABASE_DB_PASSWORD=<forte>      # papel criado e não usado; mantém o db/init idêntico ao local
 MCP_DB_PASSWORD=<forte>           # papel mcp_ro
-MCP_IMAGEM=ghcr.io/<owner>/agrodata-mcp:<sha>
+MCP_IMAGEM=ghcr.io/<owner>/agrodata-mcp@sha256:<digest>   # o digest conferido abaixo, não a tag
 MCP_DOMINIO=agrodata.agilit.me
 MCP_AUTH_TOKEN=<openssl rand -hex 32>
+GH_TOKEN=<token do GitHub, só leitura de repositório público>   # confere a atestação (ADR-013)
 ```
+O `GH_TOKEN` é um *fine-grained token* com acesso "Public repositories (read-only)", sem nenhuma
+permissão extra. O compose não o repassa a nenhum container.
+
+VM criada antes do ADR-013 não tem o `gh`: instale-o à mão, com as linhas do `deploy/oci/cloud-init.yaml`.
+**Não use `terraform apply` para isso:** o cloud-init só roda na criação, e mudar o `user_data` pode levar
+o Terraform a recriar a instância, com o banco dentro. Leia o `terraform plan` antes.
+
 Senhas **URL-safe** (sem `@ : / ? #`): elas viram parte de URIs de conexão.
+
+Na primeira subida não há versão anterior, então o `atualizar.sh` ainda não serve: confira a atestação à
+mão e grave em `MCP_IMAGEM` o digest que passou.
+
+```bash
+docker pull ghcr.io/<owner>/agrodata-mcp:<sha>          # imprime "Digest: sha256:..."
+GH_TOKEN=<token> gh attestation verify oci://ghcr.io/<owner>/agrodata-mcp@sha256:<digest> \
+  --repo <owner>/agrodata --predicate-type https://cyclonedx.org/bom \
+  --signer-workflow <owner>/agrodata/.github/workflows/ci.yml \
+  --source-ref refs/heads/main --source-digest <sha>
+```
 
 ```bash
 docker compose -f deploy/compose.yaml --env-file /opt/agrodata/deploy.env up -d
@@ -75,6 +98,10 @@ de escutar, de propósito (ver `_run` em `mcp_server/server.py`).
 sudo install -m 755 deploy/atualizar.sh /opt/agrodata/atualizar.sh   # uma vez
 /opt/agrodata/atualizar.sh <sha-do-commit>
 ```
+
+Use o sha completo. Antes de mexer em qualquer coisa, o script baixa a imagem, resolve o digest e
+confere a atestação do SBOM com `gh attestation verify`; se não conferir, sai com erro e a VM fica
+como estava. Só então fixa o **digest** em `MCP_IMAGEM`.
 
 O `<sha>` identifica as duas metades ao mesmo tempo: a imagem no GHCR **e** o commit de onde saem o
 compose, o `Caddyfile` e os DDL — o script move o checkout junto, para nunca haver binário de uma
@@ -178,7 +205,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:8123/mcp \
   -H 'Authorization: Bearer teste123' -H 'X-Forwarded-For: 203.0.113.9'         # != 429
 docker stop mcp-test
 ```
-O job `imagem-mcp` do CI repete non-root, smoke e trivy **em runner arm64** a cada PR; o job
+O job `imagem-mcp` do CI repete non-root, smoke, trivy e a geração do SBOM **em runner arm64** a cada PR; o job
 `testes-borda` verifica os invariantes do rate limit e do bearer a cada push, com stubs.
 
 ## Rotação de segredos
@@ -186,6 +213,7 @@ O job `imagem-mcp` do CI repete non-root, smoke e trivy **em runner arm64** a ca
 | Segredo | Como trocar | Impacto |
 |---|---|---|
 | `MCP_AUTH_TOKEN` | gerar novo, atualizar `deploy.env`, `docker compose up -d mcp` | quem usava o antigo passa a receber 401 |
+| `GH_TOKEN` | revogar no GitHub, gerar outro igual, atualizar `deploy.env` | nenhum no serviço; sem ele não há promoção |
 | senha de `mcp_ro` | `ALTER ROLE mcp_ro PASSWORD '...'` → atualizar `deploy.env` → subir o mcp | segundos de erro de conexão |
 | senha de `airflow_rw` | `ALTER ROLE airflow_rw PASSWORD '...'` → atualizar a connection local | nenhum (a ingestão é sob demanda) |
 | chave SSH | `terraform apply` com a nova `ssh_public_key` | recria a VM — o IP reservado permanece |

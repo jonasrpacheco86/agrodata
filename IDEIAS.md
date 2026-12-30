@@ -31,7 +31,7 @@
 ## Segurança
 > Guarda-corpos do pilar de segurança: para este porte seriam teatro. Cada ausência é justificada por ADR (ver ADR-001 a ADR-005). Nada entra na V1.
 - Cofre de segredos gerenciado (Vault, Secrets Manager, Doppler) — .env local basta (ADR-001)
-- Assinatura de imagem (cosign/Notary) e scan de imagem em profundidade — baseline mínimo basta (ADR-001)
+- Assinatura de imagem com chave própria (cosign/Notary) — o SBOM atestado pelo GitHub cobre o caso (ADR-013)
 - WAF (firewall de aplicação) — sem exposição pública de superfície web na V1
 - SIEM / correlação de logs — 3 containers, zero usuários; log de chamada da ferramenta MCP basta (ADR-004)
 - mTLS entre serviços — rede interna do Compose; desproporcional ao porte

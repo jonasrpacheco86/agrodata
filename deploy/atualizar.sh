@@ -15,6 +15,7 @@ set -euo pipefail
 REPO=${REPO:-/opt/agrodata/agrodata}
 ENV_FILE=${ENV_FILE:-/opt/agrodata/deploy.env}
 REGISTRO=${REGISTRO:-ghcr.io/jonasrpacheco86/agrodata-mcp}
+REPO_GH=${REPO_GH:-jonasrpacheco86/agrodata}
 COMPOSE_FILE=${COMPOSE_FILE:-$REPO/deploy/compose.yaml}
 # URL_BASE existe para **ensaiar este script fora da VM**, onde não há Caddy nem TLS. Na VM deixe
 # sem definir: o padrão aponta para o domínio público, que é o único alvo cuja verificação prova
@@ -25,6 +26,9 @@ erro() { echo "ERRO: $*" >&2; exit 1; }
 
 [ $# -eq 1 ] || erro "uso: $0 <sha-do-commit>"
 sha=$1
+# A atestação guarda o sha completo do commit, e a tag da imagem também: abreviado não casa.
+[[ $sha =~ ^[0-9a-f]{40}$ ]] || erro "use o sha completo (40 caracteres), não '$sha'"
+command -v gh >/dev/null || erro "gh não instalado: sem ele não há como conferir a atestação (ADR-013)"
 [ -f "$ENV_FILE" ] || erro "não achei $ENV_FILE"
 cd "$REPO" || erro "não achei o repositório em $REPO"
 
@@ -34,12 +38,12 @@ cd "$REPO" || erro "não achei o repositório em $REPO"
 
 anterior_sha=$(git rev-parse --short HEAD)
 anterior_img=$(grep -E '^MCP_IMAGEM=' "$ENV_FILE" | cut -d= -f2- || true)
-imagem="$REGISTRO:$sha"
 
 # shellcheck disable=SC1090
 . "$ENV_FILE"
 : "${MCP_DOMINIO:?MCP_DOMINIO não está em $ENV_FILE}"
 : "${MCP_AUTH_TOKEN:?MCP_AUTH_TOKEN não está em $ENV_FILE}"
+: "${GH_TOKEN:?GH_TOKEN não está em $ENV_FILE}"
 
 compose() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
 
@@ -57,6 +61,25 @@ Para voltar à versão anterior:
 EOF
   exit 1
 }
+
+# --- Conferência da atestação, ANTES de tocar em qualquer coisa (ADR-013). ---------------------
+# Falhou aqui, a VM segue na versão anterior, inteira: checkout, env e containers não mudaram.
+# Baixar a imagem não a executa. A tag serve só para achar o digest; daqui em diante vale o digest,
+# porque conferir a tag e subir a tag depois não prova que são a mesma imagem.
+echo "==> conferindo a atestação de $sha"
+docker pull --quiet "$REGISTRO:$sha" >/dev/null || erro "não consegui baixar $REGISTRO:$sha — o CI publicou este commit? o pacote no GHCR está público?"
+imagem=$(docker image inspect "$REGISTRO:$sha" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+  | grep "^$REGISTRO@sha256:" | head -1 || true)
+[ -n "$imagem" ] || erro "não consegui resolver o digest de $REGISTRO:$sha"
+# Exige que o SBOM deste digest tenha sido assinado pelo ci.yml deste repositório, no main e neste
+# commit. O env do comando leva o token só a ele: o compose não o recebe.
+GH_TOKEN="$GH_TOKEN" gh attestation verify "oci://$imagem" \
+  --repo "$REPO_GH" \
+  --predicate-type https://cyclonedx.org/bom \
+  --signer-workflow "$REPO_GH/.github/workflows/ci.yml" \
+  --source-ref refs/heads/main \
+  --source-digest "$sha" >/dev/null \
+  || erro "atestação não confere para $imagem — nada foi alterado na VM"
 
 echo "==> promovendo $anterior_sha -> $sha"
 git fetch --quiet origin

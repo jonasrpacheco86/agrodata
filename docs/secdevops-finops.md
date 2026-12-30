@@ -428,7 +428,7 @@ patchear, para entregar exatamente a mesma demonstração.
 | SIEM / agregação de logs | **fora** | 3 containers, zero usuários reais; log do host é proporcional |
 | Cofre de segredos gerenciado | **fora** | 3 segredos, 1 operador; `.env` fora do git (ADR-001) |
 | OAuth 2.1 no MCP | **fora, por ora** | bearer basta para o demo; ressalva declarada no ADR-008 |
-| SBOM + assinatura de imagem (cosign) | **fora, a revisar** | a imagem passou a ser publicada num registro (ADR-011); o argumento de "não distribuída" enfraqueceu |
+| SBOM atestado no digest e conferido na promoção | **adotado** (ADR-013) | a imagem passou a ser publicada num registro (ADR-011); a VM só sobe o digest que o CI deste repositório assinou |
 | Autoscaling | **fora** | uma VM fixa; teto global de taxa é o substituto honesto |
 | Backup off-site | **fora, por ora** | o dump local encurta o RTO; a recuperação real é reingerir (pilar 7) |
 

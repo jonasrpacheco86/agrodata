@@ -36,9 +36,9 @@ services:
     restart: unless-stopped
 
   mcp:
-    # Imagem construída e varrida pelo CI (ADR-009), fixada por tag imutável no .env — o artefato
+    # Imagem construída e varrida pelo CI (ADR-009), fixada por digest no .env (ADR-013) — o artefato
     # que roda é o mesmo que passou pelo trivy, não um rebuild local parecido com ele.
-    image: "${MCP_IMAGEM:?defina MCP_IMAGEM, ex. ghcr.io/<owner>/agrodata-mcp:<sha>}"
+    image: "${MCP_IMAGEM:?defina MCP_IMAGEM, ex. ghcr.io/<owner>/agrodata-mcp@sha256:<digest>}"
     depends_on:
       postgres:
         condition: service_healthy

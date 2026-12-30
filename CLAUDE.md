@@ -73,6 +73,10 @@ proteção contra DNS rebinding com `allowed_hosts=[]`, o que faz `/mcp` respond
 enquanto `/healthz` (rota nossa, fora do middleware) segue 200 — serviço verde e inutilizável.
 Roteiro que testa só `localhost` **não pega** isso: o `Host` bate por construção.
 
+**SBOM (ADR-013):** o job `imagem-mcp` gera o CycloneDX da imagem varrida e, no `main`, atesta no
+digest; `deploy/atualizar.sh` confere com `gh attestation verify` **antes** de mexer na VM e fixa o
+digest em `MCP_IMAGEM`.
+
 **Entrega (ADR-012):** Terraform só provisiona infra (**API key não exige OCI CLI**; só o método
 Security Token exige). CI publica a imagem; promoção é `deploy/atualizar.sh <sha>` na VM, que move
 o checkout para o **mesmo commit** da imagem e **verifica** (`/healthz`, 401 sem token e o handshake

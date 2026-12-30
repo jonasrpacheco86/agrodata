@@ -5,6 +5,9 @@
 - **Fase**: 5
 - **Função NIST CSF**: Protect (com um pouco de Detect)
 
+> **Atualização (2026-12-29):** o item de SBOM e assinatura foi substituído pelo
+> [ADR-013](ADR-013-sbom-atestado.md). O resto deste ADR continua valendo.
+
 ## Contexto e risco
 Os ADR-001 a ADR-005 foram escritos para um sistema que rodava inteiro em `docker compose` local.
 A Fase 5 quebrou três premissas de uma vez: passou a existir uma **superfície pública** (o MCP no
