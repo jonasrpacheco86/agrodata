@@ -10,6 +10,16 @@
 credentials*
 secrets.*
 
+# ── Terraform (deploy/oci) ─────────────────────────────────────────────────────
+# O .tfvars identifica a conta (OCIDs, faixa de SSH) e o state pode conter valores sensíveis —
+# nenhum dos dois é público. Só o .tfvars.example vai para o repositório.
+*.tfvars
+!*.tfvars.example
+*.tfstate
+*.tfstate.*
+.terraform/
+.terraform.lock.hcl
+
 # ── Python ─────────────────────────────────────────────────────────────────────
 __pycache__/
 *.py[cod]

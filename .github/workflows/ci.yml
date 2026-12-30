@@ -56,24 +56,96 @@ jobs:
           python-version: "3.12"
       - run: pip install pip-audit
       - run: pip-audit -r requirements.txt
-      - run: pip-audit -r mcp_server/requirements.txt
+      # Exceção (ADR-013, revisar em 2027-01-29): CVE-2026-137940, média, no ImageMath do pillow, sem
+      # versão corrigida em 2026-12-29. O pillow vem do fastembed, que não usa ImageMath, e o MCP não
+      # recebe imagem. Quando sair correção, atualizar e apagar esta exceção.
+      - run: pip-audit -r mcp_server/requirements.txt --ignore-vuln CVE-2026-137940
+
+  imagens-terceiros:
+    name: Varredura das imagens de terceiros da VM (Caddy e Postgres)
+    # O Caddy recebe a internet antes de qualquer token, e ninguém o varria: a tag 2.10 ficou meses
+    # parada acumulando CVE crítica (ADR-013). Não entra no `needs` de `imagem-mcp`: CVE nova numa
+    # imagem alheia tem de aparecer em vermelho, mas não pode travar a publicação de um conserto nosso.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm    # a variante arm64 é a que a VM executa
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Lê do compose, em vez de repetir aqui: duas listas divergem, e varrer a versão errada aprova.
+      - name: Ler as imagens fixadas no compose da VM
+        id: imagens
+        run: |
+          for nome in caddy pgvector; do
+            ref=$(grep -oE "image: ${nome}[^ ]*@sha256:[0-9a-f]{64}" deploy/compose.yaml | cut -d' ' -f2)
+            test -n "$ref" || { echo "$nome sem digest no deploy/compose.yaml"; exit 1; }
+            echo "$nome=$ref" >> "$GITHUB_OUTPUT"
+          done
+      - name: Caddy (falha em CRITICAL com correção)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.imagens.outputs.caddy }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # O `gosu` fica fora: só troca de usuário no start, sem rede nem TLS, e carrega uma stdlib de
+      # Go antiga cujas CVEs são de rede. O resto da imagem do Postgres é varrido.
+      - name: Postgres com pgvector (falha em CRITICAL com correção)
+        if: always() && steps.imagens.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.imagens.outputs.pgvector }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          skip-files: usr/local/bin/gosu
+          exit-code: "1"
 
   imagem-mcp:
-    name: Imagem do MCP (build + scan + non-root)
+    name: Imagem do MCP (build arm64 + non-root + smoke + scan + SBOM)
     # Só o MCP vai para a internet (ADR-008), então só a imagem dele é construída e varrida aqui.
     # Restrito a PR e ao main porque o build embute o modelo de embeddings (~120 MB): rodar isto
     # em todo push de branch queimaria minutos de CI sem informação nova (ADR-010).
+    #
+    # `needs`: este job publica e assina. Sem ele, um segredo vazado, um teste vermelho ou uma
+    # dependência com CVE não impediriam a imagem de subir atestada, e o `atualizar.sh` a aceitaria,
+    # porque confere a assinatura e não o resultado dos outros jobs (ADR-013).
+    needs: [seguranca-segredos, analise-estatica, testes-borda, auditoria-dependencias]
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    # Runner arm64 **nativo**: a VM da OCI é Ampere (aarch64), e validar uma imagem amd64 aqui
+    # seria provar a arquitetura errada — o mesmo erro de fundo do CI que aprovava um server.py
+    # que não importava. Emular com QEMU funcionaria e custaria muitos minutos; runners arm64 são
+    # gratuitos em repositório público (ADR-011).
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write            # publicar no GHCR, só no main
+      id-token: write            # identidade do workflow na assinatura do SBOM (ADR-013)
+      attestations: write        # gravar a atestação, só no main
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Build da imagem publicada
-        run: docker build -f mcp_server/Dockerfile -t agrodata-mcp:ci .
+        run: docker build --pull -f mcp_server/Dockerfile -t agrodata-mcp:ci .
       - name: Prova de que o processo não roda como root (ADR-001/ADR-009)
         run: |
           uid=$(docker run --rm agrodata-mcp:ci id -u)
           echo "uid=$uid"
           test "$uid" -ne 0
+      # Nenhum outro job carrega o `server.py` com o SDK real: `testes-borda` usa stubs (para custar
+      # segundos) e o build acima só provava que a imagem existe. Sem isto, um bump que quebra o
+      # import passa com todos os checks verdes — foi o que aconteceu com o `mcp` 2.0.0. Fica aqui,
+      # e não num job próprio, porque a imagem já está construída: custo zero de instalação, e o que
+      # se testa é o artefato que vai ao ar. O preço, declarado: como o job é restrito a PR e main,
+      # push de branch continua sem esta prova.
+      - name: Smoke — o módulo importa com o SDK real e registra as 5 tools
+        run: |
+          docker run --rm --network none -e MCP_ALLOWED_HOSTS=localhost \
+            agrodata-mcp:ci python mcp_server/smoke_import.py
+      - name: E sem MCP_ALLOWED_HOSTS o processo recusa subir, em vez de publicar 421 calado
+        run: |
+          if saida=$(docker run --rm --network none agrodata-mcp:ci \
+                       python mcp_server/smoke_import.py 2>&1); then
+            echo "subiu sem a lista de hosts: /mcp responderia 421 com /healthz verde"; exit 1
+          fi
+          echo "$saida" | tail -1
+          echo "$saida" | grep -q MCP_ALLOWED_HOSTS
       - name: Varredura da imagem (trivy)
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
@@ -81,3 +153,51 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true       # falha só no que dá para corrigir; ruído não é sinal
           exit-code: "1"
+      # SBOM (lista de componentes) da MESMA imagem que passou no scan. Roda em PR também: um SBOM que
+      # não gera tem de aparecer antes do merge, não na hora de publicar (ADR-013).
+      - name: Gerar o SBOM da imagem (CycloneDX)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: agrodata-mcp:ci
+          format: cyclonedx
+          output: sbom.cdx.json
+      # Publicar depois de non-root + smoke + trivy: o registro só recebe imagem que
+      # passou em tudo. Isto fecha uma lacuna do ADR-009 — antes o CI varria uma imagem que era
+      # descartada e o host reconstruía a sua, então o artefato varrido não era o artefato que
+      # rodava. Agora a VM puxa exatamente este digest.
+      #
+      # Publicar não é promover: a VM só troca de versão quando alguém fixa a nova tag no
+      # `deploy/.env` e roda o compose. A decisão continua sendo humana (o mesmo princípio do
+      # `autoDeploy: false` que o blueprint da Render carregava).
+      #
+      # Login via `docker login` com o GITHUB_TOKEN em vez de uma action: é uma dependência de
+      # terceiro a menos no pipeline, e o CI já usa o token para tudo.
+      - name: Publicar a imagem varrida no GHCR
+        id: publicar
+        if: github.ref == 'refs/heads/main'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u '${{ github.actor }}' --password-stdin
+          imagem="ghcr.io/${{ github.repository_owner }}/agrodata-mcp"
+          destino="$imagem:${{ github.sha }}"
+          docker tag agrodata-mcp:ci "$destino"
+          docker push "$destino"
+          # O digest só existe depois do push. É nele, e não na tag, que a atestação se prende.
+          digest=$(docker image inspect "$destino" --format '{{range .RepoDigests}}{{println .}}{{end}}' \
+            | grep "^$imagem@" | cut -d@ -f2)
+          test -n "$digest"
+          echo "imagem=$imagem" >> "$GITHUB_OUTPUT"
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          echo "Promova na VM com:  atualizar.sh ${{ github.sha }}"
+      # Assina "este SBOM descreve este digest" com a identidade deste workflow, sem chave para
+      # guardar. Quem confere é o deploy/atualizar.sh, antes de mexer na VM (ADR-013).
+      - name: Atestar o SBOM no digest publicado
+        if: github.ref == 'refs/heads/main'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ steps.publicar.outputs.imagem }}
+          subject-digest: ${{ steps.publicar.outputs.digest }}
+          sbom-path: sbom.cdx.json
+          push-to-registry: true
+          create-storage-record: false   # só existe para repositório de organização

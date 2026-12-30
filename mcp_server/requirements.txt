@@ -1,7 +1,7 @@
 # Dependências do servidor MCP (venv local; auditadas no CI por pip-audit, ADR-003).
-mcp[cli]==1.28.1
+mcp[cli]==1.30.0
 psycopg[binary]==3.3.4
-fastembed==0.8.0
+fastembed==0.9.1
 # Servidor HTTP do modo público: vêm transitivamente do mcp, mas são declaradas aqui porque o
 # `server.py` as importa direto e porque dependência transitiva não pinada é atualização silenciosa
 # no artefato que vai ao ar (ADR-009).

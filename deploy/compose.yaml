@@ -1,0 +1,82 @@
+# AgroData — stack publicada na VM da OCI (ADR-011). NÃO é o compose de desenvolvimento:
+# aqui não há Airflow nem Metabase (a ingestão roda local e escreve por túnel SSH; o dashboard
+# continua como prints no README — ADR-008 segue valendo sobre o que é exposto).
+#
+#   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
+#
+# Uma única porta chega da internet: 443 (e 80, que o Caddy usa para o desafio ACME e redireciona).
+# O MCP existe só na rede interna do compose; o Postgres, nela e no loopback da VM (túnel SSH).
+name: agrodata-deploy
+
+services:
+  postgres:
+    # Digest, e não só a tag (ADR-013): a tag se move. É o índice multi-arch, então roda no Ampere.
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-agrodata}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-agrodata}
+      # Senhas dos papéis de menor privilégio — usadas por db/init/02-security.sh (ADR-002).
+      # METABASE_DB_PASSWORD é exigida pelo script mesmo sem Metabase aqui: o papel é criado
+      # (custa nada) e o script continua idêntico ao do ambiente local, sem um fork para manter.
+      AIRFLOW_DB_PASSWORD: ${AIRFLOW_DB_PASSWORD:?defina AIRFLOW_DB_PASSWORD}
+      METABASE_DB_PASSWORD: ${METABASE_DB_PASSWORD:?defina METABASE_DB_PASSWORD}
+      MCP_DB_PASSWORD: ${MCP_DB_PASSWORD:?defina MCP_DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ../db/init:/docker-entrypoint-initdb.d:ro   # mesmos DDL do local: um só modelo de dados
+    # Só no loopback da VM: é onde o túnel SSH da ingestão termina (`-L 15432:localhost:5432`).
+    # NUNCA `5432:5432`: isso publica em todas as interfaces, e o Docker abre a porta por cima do
+    # firewall do SO — sobraria só a security list da OCI entre o banco e a internet (ADR-008).
+    ports:
+      - "127.0.0.1:5432:5432"
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-agrodata} -d ${POSTGRES_DB:-agrodata}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  mcp:
+    # Imagem construída e varrida pelo CI (ADR-009), fixada por digest no .env (ADR-013) — o artefato
+    # que roda é o mesmo que passou pelo trivy, não um rebuild local parecido com ele.
+    image: "${MCP_IMAGEM:?defina MCP_IMAGEM, ex. ghcr.io/<owner>/agrodata-mcp@sha256:<digest>}"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      MCP_TRANSPORT: http
+      # Host aceito em /mcp. Obrigatório: sem ele o SDK responde 421 a tudo e o processo recusa
+      # subir de propósito (ver `_seguranca_transporte` em mcp_server/server.py).
+      MCP_ALLOWED_HOSTS: "${MCP_DOMINIO:?defina MCP_DOMINIO, ex. agrodata.agilit.me}"
+      MCP_AUTH_TOKEN: "${MCP_AUTH_TOKEN:?defina MCP_AUTH_TOKEN, gere com openssl rand -hex 32}"
+      MCP_DB_URL: postgresql://mcp_ro:${MCP_DB_PASSWORD}@postgres:5432/${POSTGRES_DB:-agrodata}
+    # Sem `ports`: só o Caddy alcança o MCP, e só pela rede interna.
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+  caddy:
+    # Digest pelo mesmo motivo do Postgres. É a borda pública: o CI varre esta imagem (ADR-013).
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    depends_on:
+      - mcp
+    ports:
+      - "80:80"                             # desafio ACME + redirecionamento para HTTPS
+      - "443:443"
+    environment:
+      MCP_DOMINIO: ${MCP_DOMINIO}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data                    # certificados: sem isto, cada restart pede um novo
+      - caddy_config:/config
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  caddy_data:
+  caddy_config:

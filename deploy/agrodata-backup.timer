@@ -1,0 +1,11 @@
+[Unit]
+Description=Dump diário do DW do AgroData
+
+[Timer]
+OnCalendar=daily
+# A VM pode estar desligada na hora marcada; sem isto o dump do dia simplesmente não acontece.
+Persistent=true
+RandomizedDelaySec=30m
+
+[Install]
+WantedBy=timers.target

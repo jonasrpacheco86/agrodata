@@ -5,6 +5,9 @@
 - **Fase**: 2
 - **Função NIST CSF**: Protect
 
+> **Atualização (2026-12-29):** o item de SBOM e assinatura foi substituído pelo
+> [ADR-013](ADR-013-sbom-atestado.md). O resto deste ADR continua valendo.
+
 ## Contexto e risco
 Com código Python (DAGs) e dependências de terceiros no repositório, três riscos ficam abertos se
 nada os verificar a cada mudança: um segredo commitado por engano (vaza de forma permanente no

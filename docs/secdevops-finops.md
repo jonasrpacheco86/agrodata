@@ -14,16 +14,21 @@ ali é, em boa medida, uma propriedade do ambiente: não há porta na internet, 
 hospedando dado, não há nada que se atualize sozinho.
 
 A Fase 5 quebrou as três premissas de uma vez. Passou a existir **uma superfície pública** (o
-servidor MCP no Render), **um banco gerenciado de terceiro** (Neon) e **uma esteira que promove
-código para produção**. Os ADR-001 a ADR-005 continuam válidos, mas foram escritos para o mundo
-local — não respondem "quem pode publicar", "o que roda dentro do container publicado" nem "o que
-acontece se alguém apontar um script na URL".
+servidor MCP), **um servidor de verdade para manter** e **uma esteira que promove código para
+produção**. Os ADR-001 a ADR-005 continuam válidos, mas foram escritos para o mundo local — não
+respondem "quem pode publicar", "o que roda dentro do container publicado" nem "o que acontece se
+alguém apontar um script na URL".
+
+> **Onde isto roda mudou no meio da Fase 5.** O desenho original era Neon (Postgres gerenciado) +
+> Render (MCP); hoje é uma VM Always Free da OCI com o Postgres junto ([ADR-011](adr/ADR-011-deploy-oci.md)).
+> Os controles deste documento sobreviveram quase todos, porque tratam de superfície, privilégio e
+> cadeia de entrega — não de fornecedor. Onde a mudança altera o raciocínio, está dito no ponto.
 
 O recorte honesto a declarar de saída: **todas as fontes são dados públicos abertos**, então não há
 dado pessoal em escopo e o pior caso de vazamento é alguém ler um dado que o IBGE já publica. O que
-está de fato em risco é **disponibilidade** e **cota** — e é por isso que, neste projeto, segurança
-e FinOps são frequentemente o mesmo controle. Um limite de taxa não está lá para impedir roubo de
-dado: está lá para que ninguém consiga gastar a cota mensal de compute numa tarde.
+está de fato em risco é **disponibilidade** — e é por isso que, neste projeto, segurança e FinOps
+são frequentemente o mesmo controle. Um limite de taxa não está lá para impedir roubo de dado: está
+lá para que ninguém consiga derrubar o serviço numa tarde.
 
 O formato de cada pilar é fixo: **risco → controle → pronto quando → custo/atrito**.
 
@@ -31,16 +36,19 @@ O formato de cada pilar é fixo: **risco → controle → pronto quando → cust
 
 ## 1. Identidade e menor privilégio
 
-**Risco.** Uma credencial única e onipotente transforma qualquer falha em falha total. Em ambiente
-gerenciado piora: a credencial do dono da Neon cria e apaga bancos.
+**Risco.** Uma credencial única e onipotente transforma qualquer falha em falha total. O serviço
+exposto à internet é justamente o que menos precisa de poder — e o que mais tende a recebê-lo por
+comodidade.
 
-**Controle.** Três papéis com escopos disjuntos, herdados do [ADR-002](adr/ADR-002-menor-privilegio-no-banco.md)
-e reproduzidos na nuvem por `deploy/neon_roles.sql`:
+**Controle.** Três papéis com escopos disjuntos, herdados do [ADR-002](adr/ADR-002-menor-privilegio-no-banco.md).
+Na VM eles vêm dos **mesmos** `db/init/*.sql` do ambiente local, sem um script paralelo para
+manter — o que também significa que o menor privilégio é exercitado toda vez que alguém sobe o
+projeto na própria máquina:
 
 | Papel | Quem usa | Pode |
 |---|---|---|
-| dono (Neon) | só o operador humano, no bootstrap | DDL |
-| `airflow_rw` | DAGs, rodando **local** | escrever em `raw` e `mart` |
+| `POSTGRES_USER` (dono) | só o bootstrap do container | DDL |
+| `airflow_rw` | DAGs, rodando **local**, por túnel SSH | escrever em `raw` e `mart` |
 | `mcp_ro` | servidor MCP **público** | `SELECT` nas views expostas, e só |
 
 O `mcp_ro` ganhou ainda `CONNECTION LIMIT 20`. O número é teto de **dano**, não de vazão: como o
@@ -53,10 +61,10 @@ tempo constante, para não vazar o token byte a byte por diferença de latência
 pequeno, mas é exatamente o tipo de coisa que um `!=` deixa passar.
 
 **Rotação.** Sem procedimento escrito, rotação não acontece. O runbook está em
-[`deploy/README.md`](../deploy/README.md#rotação-de-segredos): trocar `MCP_AUTH_TOKEN` é atualizar a
-variável no Render e redeployar; trocar a senha de `mcp_ro` é um `ALTER ROLE` na Neon seguido da
-atualização de `MCP_DB_URL`. Ambos levam minutos e não têm janela de manutenção — é justamente o que
-torna a rotação viável.
+[`deploy/README.md`](../deploy/README.md#rotação-de-segredos): trocar `MCP_AUTH_TOKEN` é editar o
+`deploy.env` e subir o serviço de novo; trocar a senha de `mcp_ro` é um `ALTER ROLE` seguido da
+mesma coisa. Ambos levam minutos e não têm janela de manutenção — é justamente o que torna a
+rotação viável.
 
 **Pronto quando.** Nenhum serviço conecta como superusuário; o token some do painel e volta
 diferente sem editar código.
@@ -115,11 +123,17 @@ sem shell, e o CI **prova** o invariante (`test "$uid" -ne 0`) em vez de confiar
 Dockerfile.
 
 Detalhe que vale registrar porque é a armadilha clássica: o modelo de embeddings é baixado no build.
-Se o `USER` entrar depois do download, o modelo fica de root e o processo não consegue lê-lo — o
-container sobe normalmente e só falha (ou rebaixa o cold start para minutos) no primeiro
-`busca_metadados`. A ordem correta é criar o usuário e o cache (`FASTEMBED_CACHE_PATH`), dar posse,
-**e só então** baixar. O código da aplicação, por outro lado, continua de root e somente-leitura
-para o processo: a aplicação não precisa poder reescrever a si mesma.
+Se o `USER` entrar depois do download, o modelo fica de root e o processo não consegue lê-lo — e a
+falha aparece tarde, no primeiro `busca_metadados`. A ordem correta é criar o usuário e o cache
+(`FASTEMBED_CACHE_PATH`), dar posse, **e só então** baixar. O código da aplicação, por outro lado,
+continua de root e somente-leitura para o processo: a aplicação não precisa poder reescrever a si
+mesma.
+
+Duas coisas se somaram ao baseline com a ida para a VM (ADR-011). A imagem é construída e validada
+em **runner arm64**, porque é isso que roda no Ampere: validar amd64 provaria a arquitetura errada.
+E o **sistema operacional passou a ser nosso** — em PaaS o host se atualizava sozinho, aqui o
+cloud-init liga `unattended-upgrades` para os pacotes de segurança. Reinício de kernel continua
+manual, e isso é uma dívida declarada, não um controle.
 
 **Pronto quando.** `docker run --rm agrodata-mcp:ci id -u` devolve diferente de zero, e o job
 `imagem-mcp` quebra se alguém regredir isso.
@@ -155,6 +169,40 @@ O bearer é comparado em **bytes**, não em `str`: `hmac.compare_digest` sobre `
 `TypeError` diante de qualquer caractere não-ASCII, e o header é do cliente — em `str` isso seria
 um `500` acionável sem token, no lugar do `401`.
 
+Antes dos tetos há um controle que **veio ligado do SDK e quase derrubou o deploy calado**: a
+proteção contra DNS rebinding valida o `Host` de `/mcp` contra `allowed_hosts`, que por padrão é a
+lista **vazia** — só o host de bind passa. Publicado atrás de um hostname, isso é `421 Invalid Host
+header` em toda requisição, enquanto `/healthz` (rota nossa, fora do middleware do SDK) segue em
+`200` e o host marca o serviço como saudável. Um serviço verde e inutilizável é pior que um serviço
+fora do ar, porque ninguém vai olhar.
+
+A correção é declarar os hosts aceitos em `MCP_ALLOWED_HOSTS` e **não subir** quando não houver
+nenhum: desligar a proteção por omissão esconderia a perda do controle de quem esquecesse a
+variável, e manter o padrão do SDK publicaria o 421. Falhar no start põe o erro onde alguém está
+olhando.
+
+Houve uma segunda metade nessa correção que hoje não existe mais no código, mas cuja lição fica.
+Enquanto o destino era uma PaaS, a primeira versão trouxe o hostname **versionado no blueprint** — e
+isso era um palpite, porque a Render sufixa o nome do serviço quando ele já está tomado
+(`agrodata-mcp-a1b2.onrender.com`): o valor "configurado" republicaria o mesmo 421 com aparência de
+resolvido. Lá a fonte correta era a variável que a plataforma injeta. Com o domínio próprio da VM o
+hostname passou a ser **nosso**, e declarar virou o certo. A regra que resta é a de decidir entre os
+dois casos: **identidade de runtime que o provedor atribui se lê da plataforma; a que nós
+escolhemos se declara** — o que não se pode é adivinhar em arquivo o nome que outro sistema dá.
+
+Atrás do Caddy há um efeito colateral favorável no teto por IP. O proxy escreve o
+`X-Forwarded-For` com o endereço real e ignora o que veio na requisição (não há `trusted_proxies`
+configurado), então o cliente deixa de escolher a própria chave de contagem — o teto por IP sai de
+"dissuasivo" para efetivo. A ressalva de que o header é falsificável, escrita quando o serviço
+recebia tráfego direto, vale hoje só para quem alcançar o container por dentro da VM.
+
+O `Origin` correspondente é derivado com esquema (`https://<host>`): o host cru nunca casaria, e um
+cliente de navegador levaria 421 pelo outro lado da mesma checagem.
+
+Duas lições de processo ficaram junto: um roteiro de verificação que só testa `localhost` **não
+consegue** ver essa classe de falha (o Host bate por construção), e um health check que não passa
+pelo caminho real do serviço atesta menos do que parece.
+
 Atrás disso permanece tudo do [ADR-004](adr/ADR-004-superficie-mcp.md), que a exposição pública não
 enfraqueceu: sem text-to-SQL, consulta parametrizada fixa por ferramenta, `LIMIT 500`, conexão
 somente-leitura. Somou-se `statement_timeout = 15 s` — uma consulta travada é compute faturado sem
@@ -164,30 +212,45 @@ Não é redundância decorativa: como parâmetro de startup (`options=-c ...`, a
 teto seria descartado ou recusado por um pooler em modo transaction.
 
 **Pronto quando.** `/healthz` responde 200 sem token; `/mcp` responde 401 sem token, com token
-errado e com header não-ASCII (401, nunca 500); uma rajada anônima acima de 30/min termina em 429
-**sem** consumir o teto de quem está autenticado; o modo `stdio` local segue intacto.
+errado e com header não-ASCII (401, nunca 500); com token e o `Host` público, o `initialize`
+responde **200 — nunca 421**, e com um `Host` fora da lista, 421; uma rajada anônima acima de
+30/min termina em 429 **sem** consumir o teto de quem está autenticado; o modo `stdio` local segue
+intacto.
 
-**Custo.** Rate limit em memória **não sobrevive a restart nem se soma entre instâncias**. No free
-tier há uma instância só, então é correto hoje e vira insuficiente no dia em que houver duas —
-limitação registrada de propósito, não descoberta depois.
+**Custo.** Rate limit em memória **não sobrevive a restart nem se soma entre instâncias**. Há uma
+instância só, então é correto hoje e vira insuficiente no dia em que houver duas — limitação
+registrada de propósito, não descoberta depois.
 
 ---
 
 ## 5. Pipeline de entrega
 
-**Risco.** O padrão do Render é `autoDeploy: true`: todo push no `main` vai para produção. Isso faz
-do `git push` a operação mais poderosa do projeto, sem revisão, sem CI verde obrigatório e sem
-decisão humana.
+**Risco.** Que o `git push` seja a operação mais poderosa do projeto — código indo para produção sem
+revisão, sem CI verde obrigatório e sem decisão humana. Era o padrão da PaaS anterior
+(`autoDeploy: true`); numa VM o risco muda de forma, mas não desaparece: vira o `docker compose up`
+com uma tag flutuante, que republica sozinho o que o registro tiver naquele momento.
 
-**Controle.** `autoDeploy: false` em `deploy/render.yaml`. Promover é ato deliberado no painel,
-depois do CI verde. A separação vale porque **as duas metades do sistema têm cadências diferentes**:
-a ingestão roda local e escreve na Neon (dado novo não exige deploy), o MCP só é publicado quando o
-código muda. **Rollback** é redeploy do commit anterior — barato justamente porque o serviço é
-sem estado; o estado está todo na Neon.
+**Controle.** Duas metades. O CI publica no GHCR uma imagem identificada pelo **SHA do commit**, e
+só depois de non-root + smoke + trivy — o artefato que roda é o que foi varrido, o que fecha uma
+lacuna real do desenho anterior, onde o CI varria uma imagem descartada enquanto a plataforma
+construía a sua. E a VM promove com `deploy/atualizar.sh <sha>`: publicar não é promover.
+
+O script existe para que a promoção **se verifique** em vez de se supor. Ele move o checkout do
+repositório para o mesmo commit da imagem (senão compose, `Caddyfile` e DDL podem ser de uma versão
+e o binário de outra — duas fontes de verdade para a mesma release), sobe, e só declara sucesso
+depois de `/healthz` 200, `/mcp` sem token 401 e o **handshake `initialize` contra o domínio real** —
+a única checagem que pega o `421` que passaria por um health check verde. **Rollback** é o comando
+que ele próprio imprime ao falhar: barato porque o serviço é sem estado e a imagem antiga continua
+no registro. Ele não reverte sozinho de propósito — quem roda está olhando, e reverter automático
+esconderia a causa. Ver [ADR-012](adr/ADR-012-entrega-e-orquestracao.md), que registra também por
+que não há Kubernetes, Argo CD nem Jenkins nesta esteira.
+
+A separação vale porque **as duas metades do sistema têm cadências diferentes**: a ingestão roda
+local e escreve por túnel (dado novo não exige deploy), o MCP só muda quando o código muda.
 
 **Pronto quando.** Um push no `main` não altera o que está no ar; publicar exige uma ação nomeada.
 
-**Custo.** Um clique manual a cada release. Para um demo de portfólio, o clique é o ponto.
+**Custo.** Uma edição manual a cada release. Para um demo de portfólio, é o ponto.
 
 ---
 
@@ -203,11 +266,12 @@ significa que alguém achou a URL; `429` em série, que alguém insistiu. O que 
 token, string de conexão e linhas de resultado.
 
 Não há SIEM nem agregação. São três containers e zero usuários reais: correlacionar logs aqui seria
-teatro de segurança. O log do Render, lido quando há motivo, é proporcional ao porte — e essa
-proporcionalidade é a decisão, não a preguiça.
+teatro de segurança. `docker compose logs` na VM, lido quando há motivo, é proporcional ao porte — e
+essa proporcionalidade é a decisão, não a preguiça. O Caddy soma a isso um log de acesso, que é
+onde aparece quem bateu na porta antes mesmo de o MCP ser envolvido.
 
-**Pronto quando.** Uma chamada de ferramenta e uma tentativa sem token aparecem no log do Render,
-sem nenhum segredo junto.
+**Pronto quando.** Uma chamada de ferramenta e uma tentativa sem token aparecem no log do
+container, sem nenhum segredo junto.
 
 **Custo.** Detecção é manual e retroativa. Aceito para um demo; seria inaceitável com usuário real.
 
@@ -215,19 +279,31 @@ sem nenhum segredo junto.
 
 ## 7. Resiliência e recuperação
 
-**Risco.** Free tier não promete durabilidade. Projeto pausado, apagado por inatividade ou conta
-encerrada são cenários realistas — e a resposta usual (backup gerenciado, PITR) custa dinheiro.
+**Risco.** Recurso gratuito não promete durabilidade, e o cenário deixou de ser hipotético: a Oracle
+pode **recuperar instância Always Free ociosa por 7 dias** quando CPU, rede e memória ficam abaixo
+de 20% ao mesmo tempo (ADR-011). Ou seja, o modo de falha mais provável deste sistema não é invasão
+nem bug — é a máquina sumir por falta de uso. A resposta usual (backup gerenciado, PITR) custa
+dinheiro.
 
 **Controle.** Aqui o projeto tem uma propriedade que a maioria dos sistemas não tem: **o dado é
 público e a ingestão é idempotente**. As três DAGs podem ser re-executadas a qualquer momento e
-reconstroem `raw` e `mart` do zero, a partir de IBGE, Open-Meteo e IPEADATA. O procedimento de
-recuperação é, literalmente, repetir o passo 2 do `deploy/README.md`. Logo:
+reconstroem `raw` e `mart` do zero, a partir de IBGE, Open-Meteo e IPEADATA; os embeddings saem do
+`index_metadados.py`. Isso é o que permite tratar a perda da VM como aborrecimento e não como
+desastre — e é o motivo de a infraestrutura estar em **Terraform**: recriar é um comando, e o **IP
+reservado** mantém o DNS válido do outro lado. Logo:
 
 - **RPO** — irrelevante para o dado analítico: a fonte da verdade é externa e permanente.
-- **RTO** — o tempo de recriar papéis, aplicar os DDL e reprocessar as DAGs; da ordem de dezenas de
-  minutos, sem dado perdido.
+- **RTO** — o tempo de `terraform apply` mais os passos 3 e 4 do `deploy/README.md`; da ordem de
+  dezenas de minutos, sem dado perdido.
+- O `pg_dump` diário (`deploy/backup-pg.sh`) encurta esse RTO e **não** é o plano de recuperação:
+  ele mora no disco da própria VM, então não sobrevive ao cenário principal. Está declarado assim
+  no próprio script, para ninguém confundir conveniência com garantia.
 - O que **não** se recupera automaticamente: dashboards do Metabase (montados na UI, documentados
   como passo a passo em `docs/dashboard-fase*.md`) e os segredos, que vivem no `.env` local.
+
+A recuperação tem uma qualidade rara: **é testada de graça**, porque é exatamente o mesmo caminho
+usado para carregar a VM na primeira vez. Não existe um procedimento de restore que só será
+exercitado no dia ruim.
 
 **Pronto quando.** A recuperação está escrita como sequência executável, e não como intenção.
 
@@ -244,72 +320,91 @@ disso — muda a moeda.
 
 ### 8.1 Qual é a unidade de custo
 
-A conta deste projeto não é paga em reais, é paga em **cota**:
+A conta deste projeto não é paga em reais, é paga em **capacidade**:
 
 | Recurso | Unidade escassa | O que a consome |
 |---|---|---|
-| Neon (Postgres) | compute-hora | qualquer query acorda o compute; ele suspende sozinho após ociosidade |
-| Render (MCP) | instance-hora | serviço acordado; hiberna após ~15 min sem requisição |
+| VM Ampere A1 (Postgres + MCP + Caddy) | RAM e OCPU alocadas | o dimensionamento, não o tráfego — a VM está sempre ligada |
+| Disco da VM | 200 GB do teto gratuito | volume do `mart`, imagens Docker e dumps de backup |
 | GitHub Actions | minuto de runner | cada push que dispara build |
 
-Nomear a métrica é o primeiro passo, e o que muda o raciocínio: uma requisição extra não custa
-"quase nada", custa **um ciclo de acordar um banco que estava suspenso**. É por isso que o número a
-vigiar é *frequência de acordar*, não volume de dado. (Os limites exatos de cada plano gratuito
-mudam com o tempo — confira no painel; o que não muda é qual é a unidade.)
+Nomear a métrica é o primeiro passo, e aqui ela mudou de natureza no meio do caminho: **saiu de
+cota por uso e virou capacidade fixa**. Numa PaaS gratuita cada requisição gastava orçamento e o
+número a vigiar era *frequência de acordar*; numa VM sempre ligada o custo é o mesmo com uma ou com
+mil requisições, e o que aperta é a **RAM que se escolheu alocar**.
+
+Nomear a unidade não dispensa conhecer o teto — e foi um teto **não medido** que derrubou a
+topologia anterior. Vale registrar o episódio inteiro, porque a lição não é sobre preço:
+
+> O demo ia para Neon + Render free. A ferramenta de RAG carrega um MiniLM multilíngue; medido na
+> imagem real, o processo chega a **621 MB**, contra os **512 MB** da instância gratuita. E o modo
+> de falhar é o pior possível: não é a ferramenta que retorna erro, é o processo que morre por OOM
+> — a primeira pergunta ao RAG derruba o MCP inteiro. Ninguém tinha medido; o número estava a um
+> `docker run --memory 512m` de distância. **Restrição de plano gratuito é requisito não-funcional,
+> e requisito não-funcional que ninguém mediu é suposição.**
+
+Os tetos que hoje restringem decisão são os da VM Always Free da OCI (ADR-011), e eles são de outra
+natureza: **capacidade fixa**, não cota por uso. 1 OCPU e 4 GB alocados de um teto de 2 OCPU/12 GB,
+200 GB de disco, 10 TB de saída por mês, sem expiração. O consumo medido — 743 MB do MCP com o
+modelo residente, mais Postgres — cabe com folga larga.
+
+E a troca de unidade inverteu um incentivo: no free tier de PaaS, ociosidade era o mecanismo que
+zerava o custo. Na VM gratuita, **ociosidade é o risco** — a Oracle pode recuperar instância Always
+Free parada por 7 dias (ver §8.3).
 
 ### 8.2 Guardrails que já existiam e agora são decisão registrada
 
 Três escolhas certas já estavam no código por outros motivos. Registrá-las como controle de custo é
 o que impede que alguém as desfaça sem perceber:
 
-- **`/healthz` responde JSON estático, sem tocar no banco.** Se ele fizesse um `SELECT 1` — a coisa
-  mais natural do mundo num health check — o *health check do host* passaria a acordar a Neon
-  ininterruptamente, queimando a cota com o demo parado. É o controle de custo mais valioso do
-  projeto e cabe em uma linha.
+- **`/healthz` responde JSON estático, sem tocar no banco.** A justificativa original era de cota
+  (um `SELECT 1` faria o health check acordar um banco serverless o dia inteiro). Numa VM o banco
+  não dorme, então esse argumento caiu — e o controle **fica**, por um motivo melhor: um health
+  check que consulta o banco reprova quando o banco está lento, derrubando um serviço que ainda
+  responderia. Health check deve medir *este* processo, não a dependência dele.
 - **`LIMITE = 500` linhas por ferramenta** (ADR-004): concebido como limite de superfície, funciona
   igualmente como teto de dado transferido e de trabalho do banco.
-- **Hibernação e autosuspend não são defeitos a contornar**, são o mecanismo que zera o custo
-  ocioso. O cold start (~30–60 s no primeiro acesso) é o preço, e está documentado no README como
-  comportamento esperado — não como bug.
-  **Limite honesto:** a hibernação do Render depende de *ninguém* bater na URL por ~15 min, e
-  `/healthz` é público. Um crawler pingando de minuto em minuto mantém a instância acordada 24/7 e
-  consome as horas-instância do mês. Nada dentro do processo resolve isso — quando o middleware
-  roda, a instância já acordou; um `429` ali gastaria o mesmo e ainda arriscaria reprovar o health
-  check do próprio Render. Por isso `/healthz` fica fora dos tetos, e a mitigação real é externa:
-  não divulgar a URL do serviço fora do contexto do demo e vigiar as horas no painel.
+- **Nada hiberna mais, e isso é uma perda, não um ganho.** Some o cold start, mas some junto a
+  ociosidade como defesa: a VM está de pé 24/7 e sempre sendo alvo. O que compensa é o inverso da
+  mitigação antiga — em vez de "não divulgar a URL para não gastar cota", agora vale SSH restrito
+  por faixa de origem e só 80/443 abertos (ADR-011).
 
 ### 8.3 Guardrails acrescentados na Fase 5
 
-- **Rate limit com teto global sobre o tráfego autenticado** (pilar 4) — o limite superior de
-  compute que um dia ruim pode consumir passa a ser conhecido, não hipotético.
-- **`statement_timeout = 15 s`** — consulta travada é compute faturado por nada. Vem por `SET
-  LOCAL` na transação **e** por default do papel; nunca por parâmetro de startup, que um pooler
-  descarta.
-- **`CONNECTION LIMIT 20` no `mcp_ro`** — em banco serverless, conexão aberta é compute. É teto de
-  dano: quem regula vazão é o rate limit, não este número.
-- **Host *direto* da Neon na `MCP_DB_URL`**, não o `-pooler`. O `_conn()` abre uma conexão por
-  consulta, o que em serverless é o padrão que mais desperdiça, e o pooler resolveria isso sem
-  mudar código. Mas, no volume deste demo (teto de 120 req/min autenticadas), o desperdício é
-  irrelevante perto do que o pooler custa em previsibilidade: em modo transaction ele descarta
-  parâmetro de startup e mantém conexões de servidor abertas por papel, atravessando justamente os
-  dois controles desta seção. Escolha consciente de **simplicidade verificável** sobre eficiência
-  marginal — e o `SET LOCAL` deixa o código correto caso um dia o pooler seja necessário.
+- **Rate limit com teto global sobre o tráfego autenticado** (pilar 4). Na PaaS ele protegia
+  orçamento; na VM protege **RAM e CPU de 1 OCPU**, que é o que fica escasso primeiro. O controle é
+  o mesmo, o bem protegido mudou.
+- **`statement_timeout = 15 s` e `CONNECTION LIMIT 20` no `mcp_ro`** (`db/init/06-limites-mcp.sql`),
+  aplicados também no ambiente local: teto que só existe em produção é teto que ninguém testa.
+- **Dimensionar para baixo: 4 GB de um teto gratuito de 12.** O contraintuitivo do FinOps de
+  capacidade fixa é que sobra não é lucro — é superfície de desperdício e, aqui, risco concreto: a
+  Oracle pode **recuperar instância Always Free ociosa por 7 dias** quando CPU, rede **e** memória
+  ficam abaixo de 20% ao mesmo tempo. Com 4 GB a barra de memória é 800 MB, que o serviço
+  ultrapassa em operação; com 12 GB seriam 2,4 GB, inalcançáveis para este workload. Pela mesma
+  razão o modelo de embeddings carrega **no start**: mantém ~750 MB residentes desde o primeiro
+  minuto, em vez de só depois que alguém usa o RAG. **Mitigação declarada, não garantia** — a
+  Oracle não documenta como mede; a recuperação de verdade é `terraform apply`.
 - **Build de imagem restrito a PR e `main`** — a imagem embute ~120 MB de modelo; rodar o build em
   todo push de branch gastaria minutos de runner sem informação nova. FinOps se aplica ao CI
   também, não só ao runtime.
 
 ### 8.4 O trade-off que se assume
 
-A escolha por free tier (ADR-008) **é** uma decisão de arquitetura e tem preço: cold start no
-primeiro acesso, pausa da Neon, uma instância só (que é o que limita o rate limit ao pilar 4). O
-vocabulário maduro aqui não é "economizamos", é **otimizar para a restrição vigente**: hoje a
-restrição é cota, e a arquitetura responde a ela. Se um dia a restrição virar latência, a resposta
-muda — plano pago com instância sempre acordada — e o desenho já está preparado, porque o serviço é
-sem estado e o estado está no banco gerenciado.
+A escolha por custo zero **é** uma decisão de arquitetura e tem preço, e o preço mudou de endereço
+junto com a topologia (ADR-011). Antes era ergonomia: cold start, pausa do banco. Agora é
+**responsabilidade**: patch de sistema operacional, backup e uma instância que a Oracle pode
+recuperar se ficar ociosa. Trocou-se um limite que incomodava o visitante por um trabalho que
+recai sobre quem mantém.
 
-O anti-padrão evitado merece nome: subir a topologia "de verdade" (VM sempre ligada, Postgres,
-Airflow e Metabase públicos) para o demo parecer maior. Custaria dinheiro real e mais superfície de
-ataque para entregar exatamente a mesma demonstração.
+O vocabulário maduro aqui não é "economizamos", é **otimizar para a restrição vigente** — e o valor
+de escrever isso é que a restrição vigente muda. Ela mudou duas vezes em dois dias: de cota de
+plano gratuito para memória mínima do RAG, e daí para capacidade fixa de uma VM. O desenho aguentou
+porque o serviço é sem estado e o estado está no Postgres; foi só trocar onde o Postgres mora.
+
+O anti-padrão evitado merece nome, e ele sobreviveu à mudança: agora que existe uma VM com 12 GB
+disponíveis, a tentação é subir Airflow e Metabase "porque cabe". Cabe, e continua fora — pelo
+mesmo motivo do ADR-008. Mais serviço público é mais superfície de ataque e mais coisa para
+patchear, para entregar exatamente a mesma demonstração.
 
 ---
 
@@ -317,27 +412,37 @@ ataque para entregar exatamente a mesma demonstração.
 
 | Prática | Situação | Por quê |
 |---|---|---|
-| Menor privilégio no banco | **adotado** | ADR-002; reproduzido na Neon |
+| Menor privilégio no banco | **adotado** | ADR-002; os mesmos `db/init/*.sql` no local e na VM |
 | Segredo fora do git | **adotado** | ADR-001 + gitleaks no CI |
 | Varredura de segredo, lint, auditoria de dependência | **adotado** | ADR-003 |
 | Actions pinadas por SHA + Dependabot | **adotado** (Fase 5) | tag móvel é código de terceiro que muda sozinho |
 | Container non-root, tag fixada, scan de imagem | **adotado** (Fase 5) | ADR-009; invariante provado no CI |
 | Rate limit, `statement_timeout`, `CONNECTION LIMIT` | **adotado** (Fase 5) | ADR-009/010; segurança e custo no mesmo controle |
-| Promoção manual (`autoDeploy: false`) | **adotado** (Fase 5) | push não deve ser a operação mais poderosa do projeto |
-| Kubernetes / service mesh | **fora** | 1 serviço público sem estado; Compose + host gerenciado bastam (`IDEIAS.md`) |
-| mTLS entre serviços | **fora** | não há malha: um serviço, TLS gerenciado na borda |
+| Promoção manual e verificada (`deploy/atualizar.sh`) | **adotado** (Fase 5) | push não deve ser a operação mais poderosa do projeto; e promoção sem verificação é suposição |
+| Kubernetes / Argo CD / Jenkins | **fora** | ADR-012: 2 nós consumiriam 97% da cota Always Free; Argo só entrega em K8s; Jenkins é mais um servidor para patchear |
+| Imagem varrida publicada e puxada por SHA | **adotado** (ADR-011) | o artefato que roda é o que o CI varreu, não um rebuild parecido |
+| Infra em Terraform + IP reservado | **adotado** (ADR-011) | recriar a VM é um comando, e o DNS não precisa ser tocado |
+| Patch automático de segurança do SO | **adotado** (ADR-011) | numa VM o host é nosso; `unattended-upgrades` no cloud-init |
+| mTLS entre serviços | **fora** | não há malha: um serviço, TLS terminado no Caddy |
 | WAF | **fora** | superfície é um endpoint JSON autenticado sem SQL arbitrário (ADR-004) |
 | SIEM / agregação de logs | **fora** | 3 containers, zero usuários reais; log do host é proporcional |
-| Cofre de segredos gerenciado | **fora** | 3 segredos, 1 operador; `.env` + variáveis do host (ADR-001) |
+| Cofre de segredos gerenciado | **fora** | 3 segredos, 1 operador; `.env` fora do git (ADR-001) |
 | OAuth 2.1 no MCP | **fora, por ora** | bearer basta para o demo; ressalva declarada no ADR-008 |
-| SBOM + assinatura de imagem (cosign) | **fora** | imagem não é distribuída a terceiros; scan cobre o risco real |
-| Autoscaling | **fora** | free tier não escala; teto global de taxa é o substituto honesto |
-| Backup gerenciado / PITR | **fora** | dado público e ingestão idempotente: o backup é re-rodar as DAGs (pilar 7) |
+| SBOM atestado no digest e conferido na promoção | **adotado** (ADR-013) | a imagem passou a ser publicada num registro (ADR-011); a VM só sobe o digest que o CI deste repositório assinou |
+| Autoscaling | **fora** | uma VM fixa; teto global de taxa é o substituto honesto |
+| Backup off-site | **fora, por ora** | o dump local encurta o RTO; a recuperação real é reingerir (pilar 7) |
 
 ## Como isto é verificado
 
 Não vale afirmação sem verificação — os comandos estão em
 [`deploy/README.md`](../deploy/README.md#verificação-dos-controles): provar `uid != 0` na imagem,
-`200` no `/healthz`, `401` sem token, `429` na rajada, e o modo `stdio` local intacto. O job
-`imagem-mcp` do CI executa a prova de non-root a cada PR, para que o baseline não regrida de novo —
-que foi, afinal, exatamente o que aconteceu entre a Fase 0 e a Fase 5.
+`200` no `/healthz`, `401` sem token, **`421` em `Host` fora da lista e `200` no handshake**, `429`
+na rajada, e o modo `stdio` local intacto. O job `imagem-mcp` do CI executa a prova de non-root e o
+smoke a cada PR, **em runner arm64**, para que o baseline não regrida de novo — que foi, afinal,
+exatamente o que aconteceu entre a Fase 0 e a Fase 5.
+
+Duas verificações desta rodada merecem nota porque foram o oposto de decorativas: um `docker run
+--memory 512m` mostrou que a ferramenta de RAG não caberia no destino planejado, e um `curl -H
+'Host: ...'` mostrou que o endpoint responderia `421` a todo mundo com o health check verde. **As
+duas falhas eram invisíveis para o CI que existia**, e nenhuma teria aparecido em produção como
+erro claro — uma derrubaria o processo, a outra fingiria saúde.

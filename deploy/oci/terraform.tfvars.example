@@ -1,0 +1,16 @@
+# Copie para terraform.tfvars e preencha LOCALMENTE. O .tfvars real está no .gitignore:
+# não é segredo no sentido de senha, mas identifica a conta e não tem por que ser público (ADR-001).
+
+tenancy_ocid     = "ocid1.tenancy.oc1..xxxxx"
+user_ocid        = "ocid1.user.oc1..xxxxx"
+fingerprint      = "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99"
+private_key_path = "~/.oci/oci_api_key.pem"
+region           = "sa-saopaulo-1"
+compartment_ocid = "ocid1.tenancy.oc1..xxxxx" # pode ser a própria tenancy
+
+# Conteúdo da chave pública (ssh-ed25519 AAAA... comentario)
+ssh_public_key = "ssh-ed25519 AAAA... voce@maquina"
+
+# Sua faixa de origem para SSH. Descubra com: curl -s ifconfig.me
+# NÃO use 0.0.0.0/0.
+ssh_cidr = "203.0.113.9/32"

@@ -15,6 +15,7 @@ from decimal import Decimal
 
 import psycopg
 from mcp.server.fastmcp import FastMCP
+from mcp.server.transport_security import TransportSecuritySettings
 
 logging.basicConfig(level=logging.INFO, stream=sys.stderr)  # NUNCA stdout: é o canal MCP
 log = logging.getLogger("agrodata-mcp")
@@ -24,7 +25,43 @@ MODELO = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 # Consulta que trava é compute queimado na cota do banco serverless (ADR-010).
 TIMEOUT_MS = 15_000
 
-mcp = FastMCP("agrodata")
+
+def _seguranca_transporte() -> TransportSecuritySettings | None:
+    """Hosts aceitos no `Host`/`Origin` de `/mcp` — proteção contra DNS rebinding do SDK.
+
+    O SDK liga essa proteção por padrão com a lista **vazia**, o que aceita apenas o host de bind:
+    publicado atrás de um hostname, todo acesso a `/mcp` responde `421 Invalid Host header`. E a
+    falha é silenciosa — `/healthz` é rota nossa, fora do middleware do SDK, e continua em 200,
+    então o host marca como saudável um serviço inutilizável.
+
+    A lista vem de `MCP_ALLOWED_HOSTS`, e em modo `http` ela é **obrigatória**: faltando, o
+    processo não sobe. Os dois atalhos seriam piores — desligar a proteção por omissão esconde a
+    perda do controle de quem esquecer a variável, e manter o padrão do SDK publica o 421. Falhar
+    no start põe o erro onde alguém está olhando, e não no primeiro cliente.
+
+    Declarar em vez de descobrir só é correto porque o hostname é **nosso** (`agrodata.agilit.me`,
+    apontado por A record para a VM). Numa PaaS que gera o nome do serviço isso não valeria: lá o
+    hostname não é conhecível antes do deploy e teria de ser lido da plataforma, nunca versionado.
+
+    Formato: lista separada por vírgula, aceitando porta e o curinga de porta do SDK
+    (`agrodata.agilit.me`, `localhost:*`). Em stdio não há Host header a validar.
+    """
+    if os.environ.get("MCP_TRANSPORT") != "http":
+        return None
+    hosts = [h.strip() for h in os.environ.get("MCP_ALLOWED_HOSTS", "").split(",") if h.strip()]
+    if not hosts:
+        raise RuntimeError(
+            "MCP_TRANSPORT=http exige MCP_ALLOWED_HOSTS (ex.: 'agrodata.agilit.me'). Sem ela o "
+            "SDK recusa todo Host que não seja o de bind e /mcp responde 421 — com /healthz em "
+            "200, escondendo a falha do health check."
+        )
+    # `Origin` só aparece em cliente de navegador e vem com esquema: o host cru nunca casaria.
+    return TransportSecuritySettings(
+        allowed_hosts=hosts, allowed_origins=[f"https://{h}" for h in hosts]
+    )
+
+
+mcp = FastMCP("agrodata", transport_security=_seguranca_transporte())
 _embedder = None
 
 
@@ -117,18 +154,29 @@ def receita_por_hectare(municipio: str, cultura: str, ano: int) -> list[dict]:
     )
 
 
+def _carrega_embedder():
+    """Devolve o modelo de embeddings, carregando na primeira chamada.
+
+    O import é tardio de propósito: `fastembed` puxa o onnxruntime e ~750 MB de processo, e o modo
+    stdio (Claude Desktop) não deve pagar isso para usar as outras quatro tools. No modo `http`
+    quem paga é o start, não o primeiro cliente — ver `_run`.
+    """
+    global _embedder
+    if _embedder is None:
+        from fastembed import TextEmbedding
+
+        log.info("carregando o modelo de embeddings (%s)", MODELO)
+        _embedder = TextEmbedding(model_name=MODELO)
+    return _embedder
+
+
 @mcp.tool()
 def busca_metadados(pergunta: str) -> list[dict]:
     """Busca semântica no dicionário de dados do AgroData: dada uma pergunta em linguagem natural,
     retorna quais objetos/tools respondem (com descrição e relevância). NÃO retorna dado bruto —
     serve para descobrir qual ferramenta usar (RAG só nos metadados, ADR-007)."""
-    global _embedder
     log.info("busca_metadados pergunta=%r", pergunta)
-    if _embedder is None:
-        from fastembed import TextEmbedding
-
-        _embedder = TextEmbedding(model_name=MODELO)
-    emb = next(iter(_embedder.embed([pergunta])))
+    emb = next(iter(_carrega_embedder().embed([pergunta])))
     vec = "[" + ",".join(f"{x:.6f}" for x in emb) + "]"
     return _query(
         "SELECT objeto, descricao, "
@@ -246,6 +294,20 @@ def _run() -> None:
                 if not _aceita_autenticado():
                     return _limitado(ip, request.url.path, "global")
                 return await call_next(request)
+
+        # Carregar o modelo **antes** de abrir a porta, e não na primeira chamada de
+        # `busca_metadados`. Dois motivos, e o segundo não é óbvio:
+        #
+        # 1. Latência: a carga leva segundos. Deixá-la para a primeira pergunta faz a ferramenta
+        #    de vitrine parecer travada justamente na demonstração.
+        # 2. Recuperação por ociosidade: a Oracle pode recuperar instância Always Free ociosa por
+        #    7 dias, e um dos critérios é uso de memória abaixo de 20%. Com o modelo residente o
+        #    processo mantém ~750 MB desde o start, em vez de só depois que alguém usa o RAG —
+        #    ver ADR-011. Mitigação, não garantia.
+        #
+        # Custo: a porta demora mais a abrir. Como o Caddy repete a conexão e o compose reinicia o
+        # serviço, isso aparece como alguns segundos a mais no start, não como indisponibilidade.
+        _carrega_embedder()
 
         app = mcp.streamable_http_app()
         app.router.routes.append(Route("/healthz", health))

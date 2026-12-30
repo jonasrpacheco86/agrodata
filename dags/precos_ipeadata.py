@@ -62,8 +62,13 @@ def precos_ipeadata():
                     preco = pt.get("VALVALOR")
                     registros.append((serie_cod, cod_produto, data, preco, kg_por_saca))
                 with conn.cursor() as cur:
+                    # Só o trecho que será reposto: a série é buscada inteira e filtrada no cliente
+                    # a partir de `ano_inicio` (a API não aceita filtro — ADR-006), então apagar a
+                    # série toda descartaria os anos anteriores sem repô-los. O `mart` nem
+                    # perceberia, porque o transform é upsert e não remove órfão.
                     cur.execute(
-                        "DELETE FROM raw.precos_ipeadata WHERE serie_cod = %s", (serie_cod,)
+                        "DELETE FROM raw.precos_ipeadata WHERE serie_cod = %s AND data >= %s::date",
+                        (serie_cod, f"{ano_inicio}-01-01"),
                     )
                     if registros:
                         execute_values(

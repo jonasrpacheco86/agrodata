@@ -1,0 +1,18 @@
+# Borda TLS da VM (ADR-011). O Caddy obtém e renova o certificado do Let's Encrypt sozinho —
+# é o que substitui o HTTPS gerenciado que uma PaaS daria pronto.
+{$MCP_DOMINIO} {
+	# Host é repassado sem alteração (padrão do Caddy para upstream HTTP): é ele que o SDK do MCP
+	# valida contra MCP_ALLOWED_HOSTS. Se um dia o upstream virar HTTPS, o Caddy reescreve o Host
+	# para o endereço do upstream e /mcp passa a responder 421 — ver `_seguranca_transporte`.
+	#
+	# O X-Forwarded-For, ao contrário, é escrito pelo Caddy com o IP real do cliente e ignora o
+	# que veio na requisição (não há `trusted_proxies` aqui). Isso muda a natureza do teto por IP
+	# do servidor: atrás desta borda ele deixa de ser apenas dissuasivo, porque o cliente não
+	# escolhe mais a própria chave de contagem.
+	reverse_proxy mcp:8000
+
+	log {
+		output stdout
+		format console
+	}
+}
