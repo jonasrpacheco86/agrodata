@@ -10,5 +10,5 @@ output "ssh" {
 
 output "tunel_postgres" {
   description = "Túnel para a ingestão local escrever no banco da VM sem expor a 5432."
-  value       = "ssh -N -L 5432:localhost:5432 ubuntu@${oci_core_public_ip.ip.ip_address}"
+  value       = "ssh -N -L 15432:localhost:5432 ubuntu@${oci_core_public_ip.ip.ip_address}"
 }

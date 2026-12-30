@@ -5,13 +5,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Estado atual
 
 **V1 completa (Fase 4, `v1.0.0`) — documentada e publicada. Fase 5 (deploy) em andamento.** Fonte de verdade, ler antes
-de trabalhar: `Portfolio_AgroData_Plano.md` (arquitetura, stack, fases, critérios de "pronto",
+de trabalhar: `../AgroData-privado/Portfolio_AgroData_Plano.md` (arquitetura, stack, fases, critérios de "pronto",
 pilar de segurança — prevalece sobre este CLAUDE.md em conflito) e `IDEIAS.md`. **Atenção:** os
-dois `Portfolio_*.md` são documentos de estratégia **locais e privados** (no `.gitignore`, fora
-do repositório público) — se você clonou o repo público, eles não estarão aqui; use este
-CLAUDE.md e `docs/adr/` como referência.
+dois `Portfolio_*.md` são documentos de estratégia **locais e privados**, numa pasta irmã, fora do
+repositório. Se você clonou o repo público, não os terá: use este CLAUDE.md e `docs/adr/`. Nada
+daquela pasta se copia para cá.
 
-Fases 0–2 publicadas (`v0.1.0`–`v0.3.0`) em github.com/jonasrpacheco86/agrodata.
+Fases 0–4 publicadas (`v0.1.0`–`v1.0.0`; tags `v0.1.0`, `v0.2.0`, `v0.3.0`, `v0.4.0`, `v1.0.0`) em github.com/jonasrpacheco86/agrodata.
 - **DAGs** (`dags/`, todas `schedule=None`, idempotentes, conn `agrodata_dw` = `airflow_rw`):
   `ibge_sidra_producao`, `clima_openmeteo`, `precos_ipeadata`. Transforms em `dags/sql/*.sql`.
 - **Modelo** em `db/init/` (03 = produção; 04 = clima+preços; 05 = views MCP + dicionário RAG):
@@ -27,6 +27,15 @@ Fases 0–2 publicadas (`v0.1.0`–`v0.3.0`) em github.com/jonasrpacheco86/agrod
   `imagem-mcp`, Fase 5); imagem derivada do Airflow
   pina `requests 2.33.0`.
 - **Dashboards**: `docs/dashboard-fase{1,2}.md` (montados na UI, data source `metabase_ro`).
+- **`eval/`**: avaliação empírica do ADR-007 (mede "RAG onde serve, determinismo onde a precisão
+  manda"). Artefato de pesquisa — **não faz parte do MCP** e não concede nada a `mcp_ro`.
+- **`.env.example`** (único arquivo de variáveis versionado): `POSTGRES_*` (superusuário, só
+  bootstrap), `AIRFLOW_DB_*` (`airflow_rw`), `METABASE_DB_*` (`metabase_ro`), `MCP_DB_*` (`mcp_ro`;
+  `MCP_DB_URL` tem prioridade), `MCP_TRANSPORT`, `MCP_AUTH_TOKEN`, `MCP_ALLOWED_HOSTS`.
+- **Checagens locais equivalentes ao CI** (`.github/workflows/ci.yml`), rodar antes de abrir PR:
+  `python -m pytest mcp_server/ -q` · `ruff check dags/ mcp_server/` ·
+  `pip-audit -r requirements.txt -r mcp_server/requirements.txt --ignore-vuln CVE-2026-137940`
+  (exceção do ADR-013, revisar em 2027-01-29).
 
 **Convenções aprendidas:** APIs validadas na prática antes de codar (SIDRA/Open-Meteo OK; IPEADATA
 não suporta `contains()`/`$select`, filtrar no cliente). Os scripts `db/init/*` só rodam em volume

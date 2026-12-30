@@ -121,18 +121,19 @@ Esta seção é a **carga inicial**. Para as atualizações seguintes — quando
 recorte e como conferir que o dado chegou — o procedimento está em
 [`docs/runbook-ingestao.md`](../docs/runbook-ingestao.md).
 
-A 5432 só escuta no loopback da VM, não na internet. Abra o túnel e rode as DAGs apontando para ele:
+A 5432 só escuta no loopback da VM, não na internet. Abra o túnel e rode as DAGs apontando para ele. A
+porta local é a **15432**, porque a 5432 desta máquina é do Postgres da stack local:
 
 ```bash
-ssh -N -L 5432:localhost:5432 ubuntu@<ip_publico>   # deixe rodando em outro terminal
+ssh -N -L 15432:localhost:5432 ubuntu@<ip_publico>   # deixe rodando em outro terminal
 ```
 ```bash
-export AIRFLOW_CONN_AGRODATA_DW="postgresql://airflow_rw:<senha>@host.docker.internal:5432/agrodata"
+export AIRFLOW_CONN_AGRODATA_DW="postgresql://airflow_rw:<senha>@host.docker.internal:15432/agrodata"
 for d in ibge_sidra_producao clima_openmeteo precos_ipeadata; do
   docker compose exec -T -e AIRFLOW_CONN_AGRODATA_DW="$AIRFLOW_CONN_AGRODATA_DW" airflow \
     airflow dags test $d
 done
-MCP_DB_URL="postgresql://airflow_rw:<senha>@localhost:5432/agrodata" \
+MCP_DB_URL="postgresql://airflow_rw:<senha>@localhost:15432/agrodata" \
   python mcp_server/index_metadados.py
 ```
 

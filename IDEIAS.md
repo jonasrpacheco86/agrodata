@@ -19,7 +19,7 @@
 - Scoring real de recomendação (lição do LocaAgro: nunca exibir percentual não calculado)
 
 ## Plataforma e infra
-- Migrations idempotentes (alembic/sqitch) ou aplicar novo DDL com `psql -f` sem `down -v` — hoje cada fase recria o volume e apaga o Metabase/dashboards (dor recorrente nas fases 1–2)
+- Migrations idempotentes (alembic/sqitch) ou aplicar novo DDL com `psql -f` sem `down -v` — hoje cada fase recria o volume e apaga o Metabase/dashboards (dor recorrente nas fases 1–2). Com um passo de plano antes de aplicar, que lista as views e os dashboards afetados (raio de impacto). Ideia vinda do Open-ontologies, 21/12/2026
 - Transform que remove órfãos — hoje os `dags/sql/transform_*.sql` são `ON CONFLICT DO UPDATE` puros, então dado retirado pela fonte some do `raw` e permanece no `mart` (detectável comparando contagens, ver `docs/runbook-ingestao.md`)
 - ~~Kubernetes, Argo CD, Jenkins~~ — **resolvido: [ADR-012](docs/adr/ADR-012-entrega-e-orquestracao.md)**. Não é "complexo demais": 2 nós no Always Free consomem 97% da cota (a Oracle cortou o tier pela metade em 15/06/2026), Argo CD só entrega em K8s, e Jenkins seria mais um servidor para patchear
 - Entrega pull-based (timer na VM lendo a tag fixada) — a mais segura das automatizadas, nenhuma credencial de entrada; hoje é peça a mais para um deploy manual de segundos (ADR-012)

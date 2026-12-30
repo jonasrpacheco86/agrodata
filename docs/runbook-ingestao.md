@@ -47,17 +47,18 @@ refresh de preços quando interessar.
 
 ## Como rodar
 
-A porta 5432 da VM não existe para a internet. Abra o túnel e deixe rodando em outro terminal:
+A porta 5432 da VM não existe para a internet. Abra o túnel e deixe rodando em outro terminal. A porta
+local é a **15432**, porque a 5432 desta máquina é do Postgres da stack local:
 
 ```bash
-ssh -N -L 5432:localhost:5432 ubuntu@<ip_publico>
+ssh -N -L 15432:localhost:5432 ubuntu@<ip_publico>
 ```
 
 Com a stack local no ar (`docker compose up -d`), aponte a connection do DW para o túnel. Do
 container do Airflow o túnel está no **host**, não no `localhost` do container:
 
 ```bash
-export AIRFLOW_CONN_AGRODATA_DW="postgresql://airflow_rw:<senha>@host.docker.internal:5432/agrodata"
+export AIRFLOW_CONN_AGRODATA_DW="postgresql://airflow_rw:<senha>@host.docker.internal:15432/agrodata"
 ```
 
 **Caso comum — refresh sem mudar a extensão.** Rode sem `-c`: cada DAG usa os defaults, que são a
@@ -96,7 +97,7 @@ Se o dicionário de dados mudou (descrições novas de views/tools), reindexe os
 roda como `airflow_rw`, direto pelo túnel:
 
 ```bash
-MCP_DB_URL="postgresql://airflow_rw:<senha>@localhost:5432/agrodata" \
+MCP_DB_URL="postgresql://airflow_rw:<senha>@localhost:15432/agrodata" \
   python mcp_server/index_metadados.py
 ```
 
@@ -106,7 +107,7 @@ A DAG terminar verde diz que ela rodou, não que o dado chegou. Confira o `mart`
 lê:
 
 ```bash
-psql "postgresql://airflow_rw:<senha>@localhost:5432/agrodata" -c "
+psql "postgresql://airflow_rw:<senha>@localhost:15432/agrodata" -c "
   SELECT 'producao' AS fato, max(ano)::text AS ate, count(*) FROM mart.fato_producao
   UNION ALL SELECT 'preco', max(ano)::text, count(*) FROM mart.fato_preco_mensal
   UNION ALL SELECT 'clima', max(ano_safra)::text, count(*) FROM mart.fato_clima_safra;"

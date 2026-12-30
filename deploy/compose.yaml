@@ -25,7 +25,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../db/init:/docker-entrypoint-initdb.d:ro   # mesmos DDL do local: um só modelo de dados
-    # Só no loopback da VM: é onde o túnel SSH da ingestão termina (`-L 5432:localhost:5432`).
+    # Só no loopback da VM: é onde o túnel SSH da ingestão termina (`-L 15432:localhost:5432`).
     # NUNCA `5432:5432`: isso publica em todas as interfaces, e o Docker abre a porta por cima do
     # firewall do SO — sobraria só a security list da OCI entre o banco e a internet (ADR-008).
     ports:
