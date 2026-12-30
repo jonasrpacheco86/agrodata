@@ -15,7 +15,8 @@ import sys
 import psycopg
 from fastembed import TextEmbedding
 
-MODELO = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"  # idêntico ao index_metadados
+# Idêntico ao index_metadados.
+MODELO = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 LOTE = 256
 
 MESES = {
@@ -80,7 +81,8 @@ def coletar(cur) -> list[tuple[str, dict, str]]:
         ))
 
     for r in _linhas(cur, """
-        SELECT municipio, cultura, ano, rendimento_medio_kg_ha, preco_colheita_rs_saca, receita_ha_rs
+        SELECT municipio, cultura, ano, rendimento_medio_kg_ha, preco_colheita_rs_saca,
+               receita_ha_rs
         FROM mart.vw_receita_hectare
     """):
         fatos.append((

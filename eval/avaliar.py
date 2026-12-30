@@ -119,14 +119,17 @@ def main() -> None:
             b_res.append(braco_b(cur, v, q))
 
     n = len(perguntas)
-    met = {"n_perguntas": n, "semente": 42, "modelo_embeddings": MODELO, "braco_a": {}, "braco_b": {}}
+    met = {
+        "n_perguntas": n, "semente": 42, "modelo_embeddings": MODELO,
+        "braco_a": {}, "braco_b": {},
+    }
 
     for k in KS:
         met["braco_a"][f"recall@{k}"] = round(
             sum(1 for r in a_res if r["posicao"] and r["posicao"] <= k) / n, 4)
     rr = [1 / r["posicao"] if r["posicao"] else 0.0 for r in a_res]
     met["braco_a"]["mrr"] = round(sum(rr) / n, 4)
-    met["braco_a"]["teto_de_acuracia"] = met["braco_a"][f"recall@5"]
+    met["braco_a"]["teto_de_acuracia"] = met["braco_a"]["recall@5"]
     met["braco_a"]["distratores_medios_top5"] = round(
         statistics.mean(r["distratores_top5"] for r in a_res), 2)
     met["braco_a"]["latencia_ms_mediana"] = round(statistics.median(r["ms"] for r in a_res), 1)

@@ -33,7 +33,7 @@ Fases 0–4 publicadas (`v0.1.0`–`v1.0.0`; tags `v0.1.0`, `v0.2.0`, `v0.3.0`, 
   bootstrap), `AIRFLOW_DB_*` (`airflow_rw`), `METABASE_DB_*` (`metabase_ro`), `MCP_DB_*` (`mcp_ro`;
   `MCP_DB_URL` tem prioridade), `MCP_TRANSPORT`, `MCP_AUTH_TOKEN`, `MCP_ALLOWED_HOSTS`.
 - **Checagens locais equivalentes ao CI** (`.github/workflows/ci.yml`), rodar antes de abrir PR:
-  `python -m pytest mcp_server/ -q` · `ruff check dags/ mcp_server/` ·
+  `python -m pytest mcp_server/ -q` · `ruff check .` (a action analisa o repo inteiro) ·
   `pip-audit -r requirements.txt -r mcp_server/requirements.txt --ignore-vuln CVE-2026-137940`
   (exceção do ADR-013, revisar em 2027-01-29).
 
