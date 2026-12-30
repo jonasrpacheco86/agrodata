@@ -32,7 +32,7 @@ Caddy obtém e renova sozinho. Airflow e Metabase continuam fora do ar.
 
 - **Postgres na própria VM**, não gerenciado: remove o salto entre nuvens, remove a política de
   exclusão de terceiro e dá ao RAG a memória que ele precisa. Os papéis do ADR-002 valem iguais — o
-  MCP conecta como `mcp_ro`, e o banco **não tem porta publicada**; a ingestão entra por túnel SSH.
+  MCP conecta como `mcp_ro`, e o banco **só escuta no loopback da VM**; a ingestão entra por túnel SSH.
 - **Airflow continua local e sem agenda** (`schedule=None` nas três DAGs). Não é omissão: é a
   cadência das fontes. A PAM do IBGE é **anual**, os preços do IPEADATA são **mensais**, e só o
   arquivo do Open-Meteo tem grão diário — e ainda assim com dias de defasagem, alimentando

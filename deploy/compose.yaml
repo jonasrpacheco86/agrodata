@@ -5,12 +5,13 @@
 #   docker compose -f deploy/compose.yaml --env-file deploy/.env up -d
 #
 # Uma única porta chega da internet: 443 (e 80, que o Caddy usa para o desafio ACME e redireciona).
-# Postgres e MCP existem só na rede interna do compose.
+# O MCP existe só na rede interna do compose; o Postgres, nela e no loopback da VM (túnel SSH).
 name: agrodata-deploy
 
 services:
   postgres:
-    image: pgvector/pgvector:pg16          # tag fixada, nunca latest (ADR-001); multi-arch, roda no Ampere
+    # Digest, e não só a tag (ADR-013): a tag se move. É o índice multi-arch, então roda no Ampere.
+    image: pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-agrodata}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?defina POSTGRES_PASSWORD}
@@ -24,8 +25,11 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ../db/init:/docker-entrypoint-initdb.d:ro   # mesmos DDL do local: um só modelo de dados
-    # Sem `ports`: o banco não tem porta publicada. A ingestão chega por túnel SSH, que termina
-    # no host e entra pela rede do compose — a 5432 nunca aparece na internet (ADR-008).
+    # Só no loopback da VM: é onde o túnel SSH da ingestão termina (`-L 5432:localhost:5432`).
+    # NUNCA `5432:5432`: isso publica em todas as interfaces, e o Docker abre a porta por cima do
+    # firewall do SO — sobraria só a security list da OCI entre o banco e a internet (ADR-008).
+    ports:
+      - "127.0.0.1:5432:5432"
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -55,7 +59,8 @@ services:
     restart: unless-stopped
 
   caddy:
-    image: caddy:2.10-alpine                # tag fixada (ADR-001)
+    # Digest pelo mesmo motivo do Postgres. É a borda pública: o CI varre esta imagem (ADR-013).
+    image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     depends_on:
       - mcp
     ports:

@@ -29,6 +29,16 @@ premissa: a imagem passa por um registro público entre o CI e a VM. Dois riscos
 
 Sem a terceira parte, as duas primeiras seriam enfeite: assinatura que ninguém confere não barra nada.
 
+## O que a assinatura não cobre, e o que fecha a lacuna
+A atestação prova **de onde** a imagem veio, não que o CI estava verde. Por isso o job que publica depende
+(`needs`) da varredura de segredos, do lint, dos testes e do pip-audit.
+
+Ela também só cobre a imagem que nós construímos. O Caddy e o Postgres da VM são de terceiros: ficam
+fixados por **digest** no `deploy/compose.yaml`, e o job `imagens-terceiros` os varre em PR e no `main`,
+falhando em CVE crítica com correção. O binário `gosu` da imagem do Postgres fica fora da varredura: só
+troca de usuário no start, sem rede. A lacuna era real: o Caddy 2.10 que estava no compose tinha 6 CVEs
+críticas com correção quando foi varrido pela primeira vez, em 2026-12-29.
+
 ## Exceção aberta no pip-audit
 `CVE-2026-137940` (média, `ImageMath` do pillow) não tem versão corrigida em 2026-12-29. O pillow entra
 pelo `fastembed`, que não usa o `ImageMath`, e o MCP não recebe imagem. A exceção está no `ci.yml`, com

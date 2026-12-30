@@ -19,8 +19,7 @@ ENV_FILE=${ENV_FILE:-/opt/agrodata/deploy.env}
 mkdir -p "$DESTINO"
 arquivo="$DESTINO/agrodata-$(date -u +%Y%m%dT%H%M%SZ).sql.gz"
 
-# `pg_dump` de dentro do container: o Postgres não tem porta publicada (ADR-008), então não há
-# como alcançá-lo do host a não ser assim.
+# `pg_dump` de dentro do container: a versão é a mesma do servidor, e a senha não sai dele.
 docker compose -f "$COMPOSE" --env-file "$ENV_FILE" exec -T postgres \
   pg_dump -U "${POSTGRES_USER:-agrodata}" -d "${POSTGRES_DB:-agrodata}" \
   | gzip -9 > "$arquivo"

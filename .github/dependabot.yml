@@ -9,6 +9,12 @@ updates:
       interval: monthly       # mensal: 3 workflows, ninguém precisa de ruído semanal
     open-pull-requests-limit: 3
 
+  - package-ecosystem: docker-compose
+    directory: /deploy         # Caddy e Postgres da VM, fixados por digest (ADR-013)
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 3
+
   - package-ecosystem: pip
     directory: /mcp_server     # o que vai ao ar; o pip-audit já falha o CI em CVE conhecido
     schedule:

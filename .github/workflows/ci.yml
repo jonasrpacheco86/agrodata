@@ -61,11 +61,53 @@ jobs:
       # recebe imagem. Quando sair correção, atualizar e apagar esta exceção.
       - run: pip-audit -r mcp_server/requirements.txt --ignore-vuln CVE-2026-137940
 
+  imagens-terceiros:
+    name: Varredura das imagens de terceiros da VM (Caddy e Postgres)
+    # O Caddy recebe a internet antes de qualquer token, e ninguém o varria: a tag 2.10 ficou meses
+    # parada acumulando CVE crítica (ADR-013). Não entra no `needs` de `imagem-mcp`: CVE nova numa
+    # imagem alheia tem de aparecer em vermelho, mas não pode travar a publicação de um conserto nosso.
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm    # a variante arm64 é a que a VM executa
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      # Lê do compose, em vez de repetir aqui: duas listas divergem, e varrer a versão errada aprova.
+      - name: Ler as imagens fixadas no compose da VM
+        id: imagens
+        run: |
+          for nome in caddy pgvector; do
+            ref=$(grep -oE "image: ${nome}[^ ]*@sha256:[0-9a-f]{64}" deploy/compose.yaml | cut -d' ' -f2)
+            test -n "$ref" || { echo "$nome sem digest no deploy/compose.yaml"; exit 1; }
+            echo "$nome=$ref" >> "$GITHUB_OUTPUT"
+          done
+      - name: Caddy (falha em CRITICAL com correção)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.imagens.outputs.caddy }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      # O `gosu` fica fora: só troca de usuário no start, sem rede nem TLS, e carrega uma stdlib de
+      # Go antiga cujas CVEs são de rede. O resto da imagem do Postgres é varrido.
+      - name: Postgres com pgvector (falha em CRITICAL com correção)
+        if: always() && steps.imagens.outcome == 'success'
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.imagens.outputs.pgvector }}
+          severity: CRITICAL
+          ignore-unfixed: true
+          skip-files: usr/local/bin/gosu
+          exit-code: "1"
+
   imagem-mcp:
     name: Imagem do MCP (build arm64 + non-root + smoke + scan + SBOM)
     # Só o MCP vai para a internet (ADR-008), então só a imagem dele é construída e varrida aqui.
     # Restrito a PR e ao main porque o build embute o modelo de embeddings (~120 MB): rodar isto
     # em todo push de branch queimaria minutos de CI sem informação nova (ADR-010).
+    #
+    # `needs`: este job publica e assina. Sem ele, um segredo vazado, um teste vermelho ou uma
+    # dependência com CVE não impediriam a imagem de subir atestada, e o `atualizar.sh` a aceitaria,
+    # porque confere a assinatura e não o resultado dos outros jobs (ADR-013).
+    needs: [seguranca-segredos, analise-estatica, testes-borda, auditoria-dependencias]
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     # Runner arm64 **nativo**: a VM da OCI é Ampere (aarch64), e validar uma imagem amd64 aqui
     # seria provar a arquitetura errada — o mesmo erro de fundo do CI que aprovava um server.py

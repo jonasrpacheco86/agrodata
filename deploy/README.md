@@ -51,7 +51,13 @@ git clone https://github.com/jonasrpacheco86/agrodata.git /opt/agrodata/agrodata
 cd /opt/agrodata/agrodata
 ```
 
-Crie `/opt/agrodata/deploy.env` (fora do repositório clonado, para não haver chance de commitá-lo):
+Crie `/opt/agrodata/deploy.env` (fora do repositório clonado, para não haver chance de commitá-lo). Ele
+guarda todas as senhas e os dois tokens, então nasce legível só por você:
+
+```bash
+install -m 600 /dev/null /opt/agrodata/deploy.env   # antes de escrever qualquer segredo
+stat -c '%a %U' /opt/agrodata/deploy.env             # 600 ubuntu
+```
 
 ```bash
 POSTGRES_USER=agrodata
@@ -115,7 +121,7 @@ Esta seção é a **carga inicial**. Para as atualizações seguintes — quando
 recorte e como conferir que o dado chegou — o procedimento está em
 [`docs/runbook-ingestao.md`](../docs/runbook-ingestao.md).
 
-A 5432 não está na internet. Abra o túnel e rode as DAGs apontando para ele:
+A 5432 só escuta no loopback da VM, não na internet. Abra o túnel e rode as DAGs apontando para ele:
 
 ```bash
 ssh -N -L 5432:localhost:5432 ubuntu@<ip_publico>   # deixe rodando em outro terminal
